@@ -1,0 +1,4 @@
+{"type":"system","subtype":"ui_invalidate"}
+{"type":"system","subtype":"init","session_id":"synthetic-claude-session"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AGENTOS_M0_OK"}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"synthetic-claude-session","result":"AGENTOS_M0_OK"}

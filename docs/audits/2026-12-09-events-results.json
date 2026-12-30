@@ -1,0 +1,47 @@
+(node:11199) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "osRelease": "27.2.0",
+    "node": "v22.23.4",
+    "browser": "Chrome/158.0.8127.108"
+  },
+  "parallel": 5,
+  "historicalEvents": 25000,
+  "waveSpacing": 1700,
+  "activeWindow": 800,
+  "warmups": 2,
+  "budgetMs": 1000,
+  "normal": {
+    "samples": 20,
+    "p50Ms": 223,
+    "p95Ms": 301,
+    "p99Ms": 302,
+    "maxMs": 302,
+    "p95ConfidenceMs": [
+      245,
+      302
+    ],
+    "waveP95Ms": [
+      245,
+      302
+    ]
+  },
+  "slowSubscriber": {
+    "samples": 20,
+    "p50Ms": 106,
+    "p95Ms": 284,
+    "p99Ms": 284,
+    "maxMs": 284,
+    "p95ConfidenceMs": [
+      189,
+      284
+    ],
+    "waveP95Ms": [
+      189,
+      284
+    ]
+  }
+}

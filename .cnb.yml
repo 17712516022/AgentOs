@@ -1,0 +1,84 @@
+# 此流水线在学生仓库运行。不要从工作区执行安装脚本或加载教师密钥。
+作业助教:
+  issue.comment@npc: &review
+    default:
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: 加载教师资料并识别作业分支
+          script: |
+            set -e
+            review_error() { echo "$1" >&2; exit 1; }
+            case "$CNB_NPC_ENABLE_WORKMODE" in
+              false|False|FALSE|0|"") ;;
+              *) review_error '请关闭「替我上班」后重新提及助教' ;;
+            esac
+            set -u
+            teacher=jaguarliu.cool/agent-os
+            test "$CNB_NPC_SLUG_LOWERCASE" = "$teacher" || review_error '请使用教师仓库定义的作业助教'
+            revision="$CNB_NPC_SHA"
+            case "$revision" in *[!0-9a-f]*) review_error '教师提交 SHA 无效' ;; esac
+            test "${#revision}" -eq 40 || review_error '需要完整的教师提交 SHA'
+            student=$(git rev-parse --verify HEAD)
+            test "$student" = "$CNB_COMMIT" || review_error '实际检出版本与作业流水线提交不一致'
+            test -n "$HOME"
+
+            # 在隔离目录匿名读取教师版本，不借用学生仓库的 remote 或凭据。
+            tmp=$(mktemp -d /tmp/agentos-review.XXXXXXXX)
+            (
+              cd "$tmp"
+              unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+              export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+              git init --bare --quiet
+              git -c credential.helper= fetch --quiet --no-tags --no-recurse-submodules "https://cnb.cool/$teacher" \
+                "$revision:refs/agentos/pin" '+refs/heads/*:refs/teachers/*'
+              test "$(git rev-parse refs/agentos/pin)" = "$revision"
+              git show "$revision:scripts/review-branches.sh" > scan.sh
+              git archive --format=tar --output=course.tar "$revision:review" -- SKILL.md PROJECT.md ARCHITECTURE.md RUBRIC.md lessons references cases
+            )
+
+            dest="$HOME/.agents/skills/agentos-review"
+            mkdir -p "$HOME/.agents/skills"
+            mkdir "$dest"
+            tar -xf "$tmp/course.tar" -C "$dest"
+            (
+              cd "$dest"
+              for doc in SKILL PROJECT ARCHITECTURE RUBRIC \
+                lessons/01-feishu lessons/02-codex lessons/03-sessions lessons/04-context \
+                references/01 references/02 references/03 references/04 references/mvp \
+                cases/boundaries cases/examples; do
+                test -s "$doc.md" && test ! -L "$doc.md" || review_error "缺少教师资料 $doc.md"
+              done
+              printf '教师 %s %s\n触发仓库 %s %s\n' "$teacher" "$revision" "$CNB_REPO_SLUG_LOWERCASE" "$student" > REVISIONS
+              cat REVISIONS
+            )
+            # 此处重新回到作业仓库，仅执行刚从教师提交中取出的脚本。
+            sh "$tmp/scan.sh" "$tmp" > "$dest/BRANCHES.tsv"
+            test -s "$dest/BRANCHES.tsv"
+            awk -F '\t' 'NR==1 {print; next} NR>2 {n[$1]++} END {for (k in n) print k, n[k]}' "$dest/BRANCHES.tsv"
+        - name: 对照课程与学生代码回复初审
+          type: npc:go
+  pull_request.comment@npc: *review
+"**":
+  push:
+    - name: check
+      docker:
+        image: node:24
+      stages:
+        - name: install
+          script: corepack enable && corepack pnpm install --frozen-lockfile
+        - name: typecheck
+          script: corepack pnpm exec tsc --noEmit
+        - name: test
+          script: corepack pnpm test
+  pull_request:
+    - name: check
+      docker:
+        image: node:24
+      stages:
+        - name: install
+          script: corepack enable && corepack pnpm install --frozen-lockfile
+        - name: typecheck
+          script: corepack pnpm exec tsc --noEmit
+        - name: test
+          script: corepack pnpm test

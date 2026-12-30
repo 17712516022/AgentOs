@@ -1,0 +1,1978 @@
+'use strict';
+const byId = (id) => document.getElementById(id);
+const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null };
+const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
+  cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
+  draft: '待确认方案', waiting_approval: '待写入审批' };
+const checks = { passed: '通过', failed: '失败', unverified: '未验证' };
+const roleLabels = { developer: '开发', product: '产品 · 只读', reviewer: '审查 · 只读' };
+const stageLabels = { planning: '产品拟方案', plan_confirm: '待确认方案', developing: '开发执行', reviewing: '审查中',
+  acceptance: '待验收', blocked: '需要介入', completed: '已完成', cancelled: '已停止' };
+const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating': '产品 Agent 开始拟方案',
+  'plan.proposed': '产品方案已生成', 'plan.confirmed': '方案已确认', 'run.queued': '执行已排队',
+  'run.started': '开始执行', 'run.stop_requested': '请求停止', 'run.succeeded': '执行完成',
+  'run.failed': '执行失败', 'run.cancelled': '执行停止', 'run.interrupted': '执行中断',
+  'review.dispatched': '派发审查', 'review.returned': '审查返回', 'task.review_required': '等待验收',
+  'task.completed': '任务已验收', 'approval.requested': '等待写入审批', 'approval.approved': '写入已批准',
+  'approval.rejected': '写入已拒绝', 'approval.expired': '审批过期', 'approval.applying': '正在应用写入',
+  'approval.consumed': '写入已应用', 'team.plan_ready': '方案待确认', 'team.review_passed': '审查通过',
+  'team.rework_requested': '自动返工', 'team.blocked': '需要处理', 'team.completed': '团队任务完成',
+  'team.paused': '团队已暂停', 'team.resumed': '团队已继续', 'team.stopped': '团队已停止',
+  'team.retried': '团队继续返工', 'team.plan_confirmed': '方案已自动确认' };
+
+function el(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined && text !== null) element.textContent = String(text);
+  if (className) element.className = className;
+  return element;
+}
+function button(text, onClick, style) {
+  const action = el('button', text, style);
+  action.type = 'button';
+  action.addEventListener('click', onClick);
+  return action;
+}
+async function api(path, data, key) {
+  const options = { headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(data === undefined ? 15_000 : 120_000) };
+  if (data !== undefined) {
+    options.method = 'POST';
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(data);
+  }
+  if (key) options.headers['Idempotency-Key'] = key;
+  const result = await fetch('/api/v1' + path, options);
+  const json = await result.json();
+  if (!result.ok) {
+    const error = new Error(json.error || '请求失败');
+    error.status = result.status;
+    throw error;
+  }
+  return json;
+}
+function notice(text = '') {
+  byId('notice').textContent = text;
+  byId('notice').hidden = !text;
+}
+function badge(key, stopping) {
+  return el('span', stopping ? '正在停止' : labels[key] ?? key, 'state ' + key);
+}
+function show(view) {
+  state.view = view;
+  const views = [
+    ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
+    ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
+    ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
+    ['projects', 'project-nav', '项目', '管理工作台可以使用的本地 Git 仓库。'],
+    ['sessions', 'session-nav', '会话', '查看各项目的执行上下文，并从已有会话继续。'],
+    ['settings', 'settings-nav', '设置', '管理项目 Agent、飞书话题与数据备份，查看本机执行器。'],
+    ['schedules', 'schedule-nav', '定时任务', '安排本机任务，查看每次触发和跳过原因。'],
+  ];
+  for (const [key, nav, title, caption] of views) {
+    byId(key).hidden = view !== key;
+    byId(nav).removeAttribute('aria-current');
+    if (key === view) {
+      byId(nav).setAttribute('aria-current', 'page');
+      byId('page-title').textContent = title;
+      byId('page-caption').textContent = caption;
+    }
+  }
+  const detail = byId('detail');
+  const board = byId(view === 'decisions' ? 'decision-board' : 'work-board');
+  if (detail.parentElement !== board) board.append(detail);
+  if (['schedules', 'settings', 'decisions', 'teams'].includes(view)) void refresh();
+}
+function actionHint(task) {
+  if (task.state === 'review_required') return '待检查实际改动和未验证项';
+  if (task.state === 'blocked' || task.state === 'failed') return task.error ?? '检查执行详情后决定是否返工';
+  if (task.state === 'queued') return task.agent_paused ? '等待重新启用 Agent' : '等待可用执行位或同一会话释放';
+  if (task.state === 'draft') return '确认 Spec 和 Tickets 后才会执行';
+  if (task.state === 'waiting_approval') return '核对将写入隔离副本的文件';
+  return null;
+}
+function renderQueue() {
+  const root = byId('queue');
+  const focusedTask = root.contains(document.activeElement) ? document.activeElement.dataset.taskId : undefined;
+  root.replaceChildren();
+  const tasks = state.overview?.tasks ?? [];
+  const groups = [
+    ['待我处理', ['review_required', 'blocked', 'failed', 'draft', 'waiting_approval'], '暂无需要处理的任务。'],
+    ['正在推进', ['running', 'queued'], '暂无排队或运行中的任务。'],
+    ['历史', ['completed', 'cancelled'], '验收或停止的任务会出现在这里。'],
+  ];
+  for (const [title, statuses, empty] of groups) {
+    const section = el('section', undefined, 'queue-section');
+    const matching = tasks.filter((task) => statuses.includes(task.state));
+    const header = el('div', undefined, 'section-head');
+    header.append(el('h2', title), el('span', matching.length, 'count'));
+    section.append(header);
+    if (!matching.length) section.append(el('p', empty, 'empty'));
+    for (const task of matching) {
+      const row = button(undefined, () => selectTask(task.id), 'row');
+      row.dataset.taskId = task.id;
+      if (state.id === task.id) row.setAttribute('aria-current', 'true');
+      const stopping = task.run_state === 'running' && Boolean(task.stop_requested);
+      row.append(el('strong', task.title), badge(task.state, stopping),
+        el('span', [task.project_name, actionHint(task)].filter(Boolean).join(' · '), 'row-meta'));
+      section.append(row);
+    }
+    root.append(section);
+  }
+  const notifications = state.overview?.notifications ?? [];
+  if (notifications.length) {
+    const updates = el('details', undefined, 'queue-section activity');
+    updates.open = Boolean(state.activityOpen);
+    updates.addEventListener('toggle', () => { state.activityOpen = updates.open; });
+    updates.append(el('summary', '最近通知'));
+    const messages = {
+      'run.failed': '执行失败', 'run.interrupted': '执行中断', 'task.review_required': '成果待验收',
+      'task.completed': '成果已验收', 'plan.proposed': '方案待确认', 'plan.confirmed': '方案已确认',
+      'approval.requested': '写入待审批', 'approval.expired': '审批已过期', 'review.returned': '审查已返回',
+    };
+    for (const entry of notifications) if (entry.task_id && messages[entry.type]) {
+      updates.append(button([messages[entry.type], entry.title].filter(Boolean).join(' · '),
+        () => selectTask(entry.task_id), 'row'));
+    }
+    root.append(updates);
+  }
+  if (focusedTask) root.querySelector('[data-task-id="' + CSS.escape(focusedTask) + '"]')?.focus({ preventScroll: true });
+}
+function renderDecisions() {
+  const { items, nextOffset } = state.decisions;
+  const root = byId('decision-list');
+  const active = root.contains(document.activeElement) ? document.activeElement.dataset.decisionTask : undefined;
+  const display = {
+    approval: ['待写入审批', 'waiting_approval'], plan: ['待确认方案', 'draft'], review: ['待验收成果', 'review_required'],
+  };
+  root.replaceChildren();
+  if (!items.length) root.append(el('p', '此范围没有待处理决策。', 'empty'));
+  for (const item of items) {
+    const [label, stateClass] = display[item.kind];
+    const row = button(undefined, () => selectTask(item.task_id, 'decisions'), 'row');
+    row.dataset.decisionTask = item.task_id;
+    if (state.id === item.task_id) row.setAttribute('aria-current', 'true');
+    const context = item.expires_at !== null ? '到期 ' + new Date(item.expires_at).toLocaleString()
+      : item.revision !== null ? '方案 v' + item.revision : '执行结束 ' + new Date(item.requested_at).toLocaleString();
+    row.append(el('strong', item.title), el('span', label, 'state ' + stateClass),
+      el('span', item.project_name + ' · ' + context, 'row-meta'));
+    root.append(row);
+  }
+  const pages = byId('decision-pages');
+  pages.replaceChildren();
+  if (state.decisionPrevious.length) pages.append(button('上一页', () => {
+    state.decisionOffset = state.decisionPrevious.pop();
+    loadDecisionPage(true);
+  }, 'quiet'));
+  if (nextOffset !== null) pages.append(button('下一页', () => {
+    state.decisionPrevious.push(state.decisionOffset);
+    state.decisionOffset = nextOffset;
+    loadDecisionPage(true);
+  }, 'quiet'));
+  if (active) (root.querySelector('[data-decision-task="' + CSS.escape(active) + '"]') ?? byId('decision-kind')).focus({ preventScroll: true });
+}
+function loadDecisionPage(moveFocus = false) {
+  state.decisions = undefined;
+  byId('decision-list').replaceChildren();
+  byId('decision-pages').replaceChildren();
+  byId('decision-status').textContent = '正在读取决策…';
+  void refreshDecisions().then(() => {
+    if (moveFocus && state.view === 'decisions') {
+      (byId('decision-list').querySelector('button') ?? byId('decision-kind')).focus();
+    }
+  });
+}
+async function refreshDecisions() {
+  const request = (state.decisionRequest ?? 0) + 1;
+  state.decisionRequest = request;
+  state.decisionOffset ??= 0;
+  state.decisionPrevious ??= [];
+  const query = new URLSearchParams({ offset: state.decisionOffset });
+  for (const key of ['project','kind']) {
+    const value = byId('decision-' + key).value;
+    if (value) query.set(key, value);
+  }
+  try {
+    const value = await api('/decisions?' + query);
+    if (state.view !== 'decisions' || state.decisionRequest !== request) return;
+    if (!value.items.length && state.decisionPrevious.length) {
+      state.decisionOffset = 0;
+      state.decisionPrevious = [];
+      return refreshDecisions();
+    }
+    byId('decision-status').textContent = '';
+    if (JSON.stringify(state.decisions) !== JSON.stringify(value)) {
+      state.decisions = value;
+      renderDecisions();
+    }
+  } catch {
+    if (state.view === 'decisions' && state.decisionRequest === request) {
+      byId('decision-status').textContent = '暂时无法同步决策。';
+    }
+  }
+}
+function renderProjects() {
+  const root = byId('project-list');
+  root.replaceChildren();
+  const overview = state.overview;
+  if (!overview.projects.length) root.append(el('p', '注册一个 Git 仓库后，就可以提交任务。', 'empty'));
+  for (const project of overview.projects) {
+    const entry = el('div', undefined, 'project-entry');
+    const rename = button('重命名', () => editProject(project), 'quiet');
+    rename.disabled = Boolean(overview.inspection);
+    rename.dataset.projectId = project.id;
+    rename.setAttribute('aria-label', '重命名 ' + project.name);
+    entry.append(el('h3', project.name), el('p', project.workspace_root, 'row-meta'), rename);
+    if (!project.workspace_authorized) entry.append(el('p', '先在启动命令中授权此目录，再提交新任务。', 'field-note'));
+    root.append(entry);
+  }
+  byId('authorized-roots').textContent = overview.roots.length
+    ? '可注册范围：' + overview.roots.join('、')
+    : '启动时未授权目录。请在终端用 --allow 指定一个或多个工作目录后重启。';
+  byId('project-form').hidden = Boolean(overview.inspection);
+  byId('project-form').querySelector('[type=submit]').disabled = !overview.roots.length;
+}
+function editProject(project) {
+  const form = byId('project-edit-form');
+  state.projectEdit = { id: project.id, version: project.version };
+  form.elements.name.value = project.name;
+  byId('project-edit-error').textContent = '';
+  byId('project-dialog').showModal();
+  form.elements.name.focus();
+  form.elements.name.select();
+}
+function renderSessions() {
+  const root = byId('session-list');
+  const overview = state.overview;
+  const picker = byId('session-project');
+  const currentProject = picker.value;
+  picker.replaceChildren(new Option('全部项目', ''),
+    ...overview.projects.map((project) => new Option(project.name, project.id)));
+  if (overview.projects.some((project) => project.id === currentProject)) picker.value = currentProject;
+  const runtimes = runtimeOptions();
+  const focused = root.contains(document.activeElement) ? document.activeElement.dataset.sessionAction : undefined;
+  const entries = overview.sessions.flatMap((session) => {
+    if (picker.value && session.project_id !== picker.value) return [];
+    const project = overview.projects.find((item) => item.id === session.project_id);
+    const runtime = runtimes.find((item) => item.id === session.runtime_id);
+    const entry = el('article', undefined, 'project-entry');
+    const actions = el('div', undefined, 'inline-actions');
+    const resume = button('续接会话', () => openTaskForm(session), 'quiet');
+    resume.dataset.sessionAction = session.id + ':resume';
+    resume.disabled = overview.inspection || !runtime?.available || !project?.workspace_authorized ||
+      session.local_workspace === false || session.agent?.enabled === false;
+    actions.append(resume);
+    if (session.last_task_id) {
+      const last = button('最近任务', () => selectTask(session.last_task_id), 'quiet');
+      last.dataset.sessionAction = session.id + ':recent';
+      actions.prepend(last);
+    }
+    entry.append(el('h3', session.title),
+      el('p', [project?.name, runtime?.label ?? session.runtime_id, session.agent && agentVersion(session.agent),
+        session.agent?.enabled === false ? 'Agent 已停用' : null,
+        session.native_session_id ? '已有原生上下文' : '原生上下文尚未建立',
+        labels[session.last_task_state], session.local_workspace === false ? '需要新建会话' : null, runtime?.available ? null : '执行器不可用'].filter(Boolean).join(' · '), 'row-meta'), actions);
+    return [entry];
+  });
+  root.replaceChildren(...(entries.length ? entries : [el('p', '此范围暂无会话。提交任务后可在这里继续。', 'empty')]));
+  if (focused) root.querySelector('[data-session-action="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+}
+function runtimeOptions() {
+  return state.overview.runtimes ?? [state.overview.runtime];
+}
+function taskProjects() {
+  return state.overview.projects.filter((project) => project.workspace_authorized);
+}
+function firstRunStep() {
+  if (!state.overview.roots.length) return ['查看目录授权', '在启动命令中用 --allow 指定项目所在目录，然后重启工作台。', 'roots'];
+  if (!taskProjects().length) return ['注册 Git 仓库', '选一个位于已授权目录内且至少有一个提交的本地 Git 仓库。', 'project'];
+  if (!state.overview.runtime.available) return ['查看执行器', '在终端安装或登录 Claude Code 或 Codex，重启工作台后查看探测结果。', 'runtime'];
+  return ['新建第一项任务', '从一个明确的小任务开始，提交后可回到这里查看差异和验收证据。', 'task'];
+}
+function renderFirstRun() {
+  const { inspection, tasks, roots, runtime } = state.overview;
+  const projects = taskProjects();
+  const hasTasks = Boolean(tasks.length || state.id);
+  const ready = projects.length > 0 && runtime.available;
+  byId('new-task').disabled = inspection || !ready;
+  byId('first-run').hidden = inspection || (hasTasks && ready);
+  byId('work-board').hidden = !inspection && !hasTasks;
+  if (byId('first-run').hidden) return;
+  const [label, instructions] = firstRunStep();
+  byId('first-run-title').textContent = hasTasks ? '恢复任务提交' : '开始使用工作台';
+  byId('first-run-instructions').textContent = instructions;
+  byId('first-run-roots').textContent = roots.length ? '已授权 ' + roots.length + ' 个目录' : '待授权';
+  byId('first-run-project').textContent = projects.length ? projects.map((project) => project.name).join('、') : '待注册';
+  byId('first-run-runtime').textContent = runtimeOptions().filter((item) => item.available)
+    .map((item) => item.label).join('、') || '待设置';
+  byId('first-run-action').textContent = label;
+}
+function agentVersion(agent) {
+  return agent.name + ' · v' + agent.version;
+}
+function agentOptionValue(agent) {
+  return agent.id + ':' + agent.version;
+}
+function selectedAgentRef(value = '') {
+  const [id, version] = value.split(':');
+  return id ? { id, version: Number(version) } : undefined;
+}
+function projectAgents(projectId, role) {
+  const available = new Set(runtimeOptions().filter((runtime) => runtime.available).map((runtime) => runtime.id));
+  return state.overview.agents.filter((agent) => agent.projectId === projectId && agent.role === role &&
+    agent.enabled && available.has(agent.runtimeId));
+}
+function projectAgentOptions(projectId) {
+  return [new Option('手动选择执行器', ''), ...projectAgents(projectId, 'developer')
+    .map((agent) => new Option(agentVersion(agent), agentOptionValue(agent)))];
+}
+function teamMemberOptions(projectId, selected = {}) {
+  const form = byId('team-form');
+  for (const role of ['product', 'developer', 'reviewer']) {
+    const select = form.elements[role];
+    const chosen = new Set();
+    const wanted = selected?.[role];
+    if (Array.isArray(wanted)) wanted.forEach((agent) => chosen.add(agent.id));
+    else if (wanted?.id) chosen.add(wanted.id);
+    if (!chosen.size) for (const option of select.selectedOptions) chosen.add(option.value);
+    const agents = state.overview.agents.filter((agent) => agent.projectId === projectId && agent.role === role);
+    select.replaceChildren(...agents.map((agent) => {
+      const option = new Option(agentVersion(agent) + (agent.enabled ? '' : ' · 已停用'), agent.id);
+      option.selected = chosen.has(agent.id);
+      return option;
+    }));
+    if (![...select.selectedOptions].length && select.options.length) select.options[0].selected = true;
+  }
+}
+function teamLeaderOptions(projectId, selectedId = '') {
+  const select = byId('team-form').elements.leaderAgentId;
+  const current = selectedId || select.value;
+  const agents = state.overview.agents.filter((agent) => agent.projectId === projectId);
+  select.replaceChildren(new Option('不指定', ''), ...agents.map((agent) =>
+    new Option([roleLabels[agent.role] ?? agent.role, agentVersion(agent), agent.enabled ? '' : '已停用']
+      .filter(Boolean).join(' · '), agent.id)));
+  if ([...select.options].some((option) => option.value === current)) select.value = current;
+}
+function teamControlButton(run, command, label, style = 'quiet') {
+  return button(label, (event) => mutate('/team-runs/' + run.id, { command }, event.currentTarget), style);
+}
+function renderTeamDecision(run) {
+  const decision = run.decision;
+  if (!decision) return undefined;
+  const panel = el('section');
+  if (decision.kind === 'plan') {
+    panel.append(el('h3', '待确认方案 v' + decision.plan.revision));
+    if (decision.plan.questions) panel.append(el('p', '澄清：' + decision.plan.questions, 'field-note'));
+    const details = el('details');
+    details.open = true;
+    details.append(el('summary', '查看方案摘要'), el('h3', 'Spec'), el('pre', decision.plan.spec),
+      el('h3', 'Tickets'), el('pre', decision.plan.tickets));
+    panel.append(details);
+    const actions = el('div', undefined, 'actions');
+    actions.append(button('确认方案并开始开发', (event) => mutate('/tasks/' + decision.taskId + '/plan',
+      { command: 'confirm', version: decision.taskVersion, revision: decision.plan.revision },
+      event.currentTarget), 'primary'));
+    panel.append(actions);
+  } else if (decision.kind === 'approval') {
+    panel.append(el('h3', '待审批写入'));
+    panel.append(el('p', '拟写入 ' + decision.approval.editCount + ' 个文件：' + decision.approval.paths.join('、'),
+      'field-note'));
+    const actions = el('div', undefined, 'actions');
+    actions.append(button('批准这次写入', (event) => mutate('/approvals/' + decision.approval.id,
+      { digest: decision.approval.digest, decision: 'approve' }, event.currentTarget), 'primary'),
+      button('拒绝写入', (event) => mutate('/approvals/' + decision.approval.id,
+        { digest: decision.approval.digest, decision: 'reject' }, event.currentTarget)),
+      button('查看提案文件', () => selectTask(decision.taskId, 'work'), 'quiet'));
+    panel.append(actions);
+  } else if (decision.kind === 'acceptance') {
+    panel.append(el('h3', '审查通过，等待验收'));
+    if (decision.feedback) panel.append(el('p', '审查结论：' + decision.feedback, 'field-note'));
+    const actions = el('div', undefined, 'actions');
+    actions.append(button('接受成果', (event) => mutate('/tasks/' + decision.taskId,
+      { command: 'accept', version: decision.taskVersion }, event.currentTarget), 'primary'));
+    panel.append(actions);
+    const rework = el('details');
+    const feedback = el('textarea');
+    feedback.rows = 2;
+    feedback.maxLength = 8000;
+    feedback.placeholder = '填写返工要求';
+    const submit = button('提交返工', (event) => {
+      const value = feedback.value.trim();
+      if (!value) { notice('请填写返工要求。'); return; }
+      void mutate('/tasks/' + decision.taskId,
+        { command: 'rework', version: decision.taskVersion, feedback: value }, event.currentTarget);
+    });
+    rework.append(el('summary', '提出返工'), feedback, el('div', undefined, 'actions'));
+    rework.querySelector('.actions').append(submit);
+    panel.append(rework);
+  } else if (decision.kind === 'blocked') {
+    panel.append(el('h3', '需要介入'));
+    panel.append(el('p', '阻塞原因：' + (decision.reason ?? '需要处理'), 'notice'));
+    const actions = el('div', undefined, 'actions');
+    if (decision.canRetry) actions.append(button('继续返工并重置轮次',
+      (event) => mutate('/team-runs/' + run.id, { command: 'retry' }, event.currentTarget), 'primary'));
+    if (decision.canAccept) actions.append(button('接受当前成果',
+      (event) => mutate('/tasks/' + decision.taskId,
+        { command: 'accept', version: decision.taskVersion }, event.currentTarget)));
+    if (!decision.canAccept) actions.append(button('打开主任务', () => selectTask(decision.taskId, 'work'), 'quiet'));
+    panel.append(actions);
+  }
+  return panel;
+}
+function renderTeams() {
+  const overview = state.overview;
+  if (!overview) return;
+  const { teams = [], teamRuns = [], projects = [], inspection } = overview;
+  byId('team-create').disabled = Boolean(inspection) || !projects.length;
+  byId('team-run-create').disabled = Boolean(inspection) || !teams.some((team) => team.enabled);
+  const teamList = byId('team-list');
+  teamList.replaceChildren();
+  if (!teams.length) teamList.append(el('p', projects.length
+    ? '还没有项目团队。创建团队并绑定产品、开发和审查 Agent。' : '请先注册 Git 项目并创建项目 Agent。', 'empty'));
+  for (const team of teams) {
+    const entry = el('article', undefined, 'project-entry');
+    const actions = el('div', undefined, 'inline-actions');
+    const run = button('团队任务', () => openTeamRun(team.id), 'quiet');
+    run.disabled = Boolean(inspection) || !team.enabled;
+    const edit = button('编辑', () => openTeam(team), 'quiet');
+    edit.disabled = Boolean(inspection);
+    actions.append(run, edit);
+    const memberText = ['product', 'developer', 'reviewer'].map((role) => {
+      const raw = team.members?.[role];
+      const members = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      return roleLabels[role] + '：' + (members.length ? members.map((member) =>
+        agentVersion(member) + (member.enabled ? '' : '（停用）')).join('、') : '未设置');
+    }).join(' · ');
+    const settings = [team.autoRework ? '自动返工' : '手动返工',
+      team.requirePlanConfirmation ? '方案人工确认' : '方案自动确认', '审查上限 ' + team.maxReviewRounds];
+    entry.append(el('h3', team.name + (team.enabled ? '' : ' · 已停用')),
+      el('p', [team.projectName ?? team.projectId, memberText].join(' · '), 'row-meta'),
+      el('p', [team.leader ? 'Leader：' + agentVersion(team.leader) : null, settings.join(' · ')]
+        .filter(Boolean).join(' · '), 'field-note'), actions);
+    teamList.append(entry);
+  }
+  const runList = byId('team-run-list');
+  runList.replaceChildren();
+  if (!teamRuns.length) runList.append(el('p', '还没有团队运行。提交团队任务后会显示每个阶段和 Agent。', 'empty'));
+  for (const run of teamRuns) {
+    const entry = el('article', undefined, 'project-entry');
+    const head = el('div', undefined, 'section-head');
+    head.append(el('h3', run.title), el('span', stageLabels[run.stage] ?? run.stage, 'state ' + run.stage));
+    if (run.control === 'paused') head.append(el('span', '已暂停', 'state waiting_approval'));
+    entry.append(head, el('p', [run.teamName, run.projectName, '审查 ' + run.reviewRounds + '/' + run.maxReviewRounds,
+      '主任务 · ' + (labels[run.rootState] ?? run.rootState),
+      run.control === 'stopped' ? '已停止' : run.control === 'paused' ? '暂停中' : null]
+      .filter(Boolean).join(' · '), 'row-meta'));
+    const actions = el('div', undefined, 'actions');
+    if (!inspection) {
+      if (run.control === 'running' && !['completed', 'cancelled'].includes(run.stage)) {
+        actions.append(teamControlButton(run, 'pause', '暂停团队'));
+      }
+      if (run.control === 'paused') actions.append(teamControlButton(run, 'resume', '继续团队'));
+      if (run.control !== 'stopped' && !['completed', 'cancelled'].includes(run.stage)) {
+        actions.append(teamControlButton(run, 'stop', '停止团队'));
+      }
+      actions.append(button('打开主任务', () => selectTask(run.rootTaskId, 'work'), 'quiet'));
+      entry.append(actions);
+    }
+    if (run.blockedReason && run.stage !== 'blocked') entry.append(el('p', '说明：' + run.blockedReason, 'field-note'));
+    const decisionPanel = renderTeamDecision(run);
+    if (decisionPanel) entry.append(decisionPanel);
+    for (const task of run.tasks) {
+      const role = roleLabels[task.role] ?? task.role;
+      const duration = task.started_at ? (task.ended_at ? Math.max(0, Math.round((task.ended_at - task.started_at) / 1000)) + ' 秒' : '执行中') : null;
+      const meta = [role, task.agent_name ? task.agent_name + ' · v' + task.agent_version : null, duration,
+        task.round ? '第 ' + task.round + ' 轮' : null,
+        task.verdict === 'approved' ? '审查通过' : task.verdict === 'changes_requested' ? '要求返工' : null]
+        .filter(Boolean).join(' · ');
+      const row = button(undefined, () => selectTask(task.task_id), 'row');
+      row.append(el('strong', task.title), el('span', labels[task.state] ?? task.state, 'state ' + task.state),
+        el('span', meta, 'row-meta'));
+      entry.append(row);
+      if (task.feedback && task.verdict === 'changes_requested') entry.append(el('p', '审查意见：' + task.feedback, 'field-note'));
+    }
+    const timeline = run.timeline ?? [];
+    if (timeline.length) {
+      const details = el('details');
+      details.append(el('summary', '运行时间线'));
+      const taskMap = new Map(run.tasks.map((task) => [task.task_id, task]));
+      for (const item of timeline.slice(-80)) {
+        const task = item.taskId ? taskMap.get(item.taskId) : undefined;
+        details.append(el('p', new Date(item.at).toLocaleString() + ' · ' + (eventLabels[item.type] ?? item.type) +
+          (task ? ' · ' + (roleLabels[task.role] ?? task.role) + ' ' + task.title : ''), 'field-note'));
+      }
+      entry.append(details);
+    }
+    const artifacts = run.artifacts;
+    if (artifacts && (artifacts.plan || artifacts.evidence || artifacts.review)) {
+      const details = el('details');
+      details.append(el('summary', '产物摘要'));
+      if (artifacts.plan) {
+        details.append(el('h3', '方案 v' + artifacts.plan.revision + (artifacts.plan.confirmed ? ' · 已确认' : ' · 未确认')));
+        details.append(el('pre', artifacts.plan.spec));
+        details.append(el('pre', artifacts.plan.tickets));
+      }
+      if (artifacts.review) {
+        details.append(el('h3', '审查结论 · ' + (artifacts.review.verdict === 'approved' ? '通过' : '要求返工')));
+        if (artifacts.review.feedback) details.append(el('p', artifacts.review.feedback));
+      }
+      if (artifacts.evidence) {
+        details.append(el('h3', '最近一次开发结果'), el('p', artifacts.evidence.summary));
+        details.append(el('p', '变更文件：' + (artifacts.evidence.changes.join('、') || '没有文件变更'), 'field-note'));
+      }
+      entry.append(details);
+    }
+    runList.append(entry);
+  }
+}
+function openTeam(team) {
+  const dialog = byId('team-dialog');
+  if (dialog.open) return;
+  const form = byId('team-form');
+  form.reset();
+  form.elements.projectId.replaceChildren(...state.overview.projects.map((project) => new Option(project.name, project.id)));
+  if (team) {
+    form.elements.projectId.value = team.projectId;
+    form.elements.projectId.disabled = true;
+    form.elements.name.value = team.name;
+    form.elements.maxReviewRounds.value = team.maxReviewRounds;
+    form.elements.autoRework.checked = team.autoRework;
+    form.elements.requirePlanConfirmation.checked = team.requirePlanConfirmation;
+    form.elements.enabled.checked = team.enabled;
+  } else {
+    form.elements.projectId.disabled = false;
+    form.elements.maxReviewRounds.value = 2;
+    form.elements.autoRework.checked = true;
+    form.elements.requirePlanConfirmation.checked = true;
+    form.elements.enabled.checked = true;
+  }
+  teamMemberOptions(form.elements.projectId.value, team?.members);
+  teamLeaderOptions(form.elements.projectId.value, team?.leader?.id ?? '');
+  state.teamEdit = team;
+  byId('team-title').textContent = team ? '编辑团队' : '新建团队';
+  byId('team-error').textContent = '';
+  dialog.showModal();
+  form.elements.name.focus();
+}
+function openTeamRun(teamId) {
+  const dialog = byId('team-run-dialog');
+  if (dialog.open) return;
+  const form = byId('team-run-form');
+  form.reset();
+  const teams = (state.overview.teams ?? []).filter((team) => team.enabled || team.id === teamId);
+  if (!teams.length) { byId('team-status').textContent = '请先创建并启用项目团队。'; return; }
+  form.elements.teamId.replaceChildren(...teams.map((team) => new Option(team.name, team.id)));
+  if (teamId && teams.some((team) => team.id === teamId)) form.elements.teamId.value = teamId;
+  state.teamRunSubmission = null;
+  byId('team-run-error').textContent = '';
+  dialog.showModal();
+  form.elements.title.focus();
+}
+function renderAgents() {
+  const { agents, projects, inspection } = state.overview;
+  const root = byId('agent-list');
+  const focused = root.contains(document.activeElement) && document.activeElement.dataset.agentId;
+  const entries = agents.map((agent) => {
+    const entry = el('article', undefined, 'project-entry');
+    const runtime = runtimeOptions().find((runtime) => runtime.id === agent.runtimeId);
+    const project = projects.find((project) => project.id === agent.projectId);
+    const edit = button('编辑', () => openAgent(agent), 'quiet');
+    edit.dataset.agentId = agent.id;
+    edit.setAttribute('aria-label', '编辑 Agent ' + agent.name);
+    edit.disabled = inspection || !project;
+    entry.append(el('h3', agentVersion(agent)),
+      el('p', [project?.name, roleLabels[agent.role], runtime?.label ?? agent.runtimeId, agent.enabled ? '已启用' : '已停用',
+        agent.requireApproval ? '强制写入审批' : null].filter(Boolean).join(' · '), 'row-meta'), edit);
+    return entry;
+  });
+  root.replaceChildren(...(entries.length ? entries : [el('p', projects.length
+    ? '还没有项目 Agent。' : '注册 Git 项目后即可配置 Agent。', 'empty')]));
+  if (focused) root.querySelector('[data-agent-id="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+}
+async function openAgent(summary, migrate = false) {
+  const status = byId('agent-status');
+  status.textContent = '';
+  let agent;
+  if (summary) {
+    try {
+      const { agents } = await api('/agents?project=' + encodeURIComponent(summary.projectId));
+      agent = agents.find((item) => item.id === summary.id);
+      if (!agent) throw new Error('找不到 Agent，请刷新设置。');
+    } catch (error) {
+      status.textContent = error.message;
+      return;
+    }
+  }
+  const dialog = byId('agent-dialog');
+  if (dialog.open || state.view !== 'settings') return;
+  const form = byId('agent-form');
+  form.reset();
+  const projects = state.overview.projects.map((project) => new Option(project.name, project.id));
+  if (migrate) projects.unshift(new Option('选择目标项目', '', true, true));
+  form.elements.projectId.replaceChildren(...projects);
+  form.elements.projectId.disabled = Boolean(agent);
+  form.elements.role.disabled = Boolean(agent);
+  form.elements.role.querySelector('option[value=""]')?.remove();
+  if (migrate) form.elements.role.add(new Option('选择新角色', '', true, true), 0);
+  const source = byId('agent-legacy-bot');
+  source.disabled = !migrate;
+  source.required = migrate;
+  byId('agent-legacy-panel').hidden = !migrate;
+  const origin = byId('agent-legacy-origin');
+  origin.hidden = !agent?.legacyBot;
+  origin.textContent = agent?.legacyBot ? '来源 · ' + agent.legacyBot.botId + ' · ' + agent.legacyBot.sourceId : '';
+  form.elements.runtimeId.replaceChildren(...runtimeOptions().map((runtime) =>
+    new Option(runtime.label + (runtime.available ? '' : ' · 不可用'), runtime.id)));
+  if (agent) {
+    for (const field of ['projectId', 'name', 'role', 'runtimeId', 'instructions']) form.elements[field].value = agent[field];
+    form.elements.requireApproval.checked = agent.requireApproval;
+    form.elements.enabled.checked = agent.enabled;
+  }
+  if (migrate) form.elements.enabled.checked = false;
+  renderAgentPolicy();
+  state.agentEdit = agent;
+  state.agentMigration = migrate ? {} : undefined;
+  byId('agent-title').textContent = agent ? '编辑 Agent' : migrate ? '从旧 Bot 创建项目 Agent' : '新建 Agent';
+  byId('agent-error').textContent = '';
+  dialog.showModal();
+  if (migrate) void loadLegacyBots(state.agentMigration);
+  else form.elements.name.focus();
+  void loadAgentSkills(form.elements.projectId.value, agent?.skills);
+}
+async function loadLegacyBots(migration) {
+  const picker = byId('agent-legacy-bot');
+  const note = byId('agent-legacy-note');
+  picker.replaceChildren(new Option('选择旧 Bot', ''));
+  picker.disabled = true;
+  note.textContent = '正在读取已导入的旧 Bot…';
+  try {
+    const { bots } = await api('/agents/legacy-bots');
+    if (state.agentMigration !== migration) return;
+    picker.append(...bots.map((bot) => new Option([bot.botId, bot.oldRole, bot.sourceId].filter(Boolean).join(' · '), bot.recordId)));
+    picker.disabled = !bots.length;
+    note.textContent = bots.length ? '' : '暂无旧 Bot。请先用 storage:v2 的迁移入口导入旧数据。';
+    if (bots.length && byId('agent-dialog').open) picker.focus();
+  } catch (error) {
+    if (state.agentMigration === migration) note.textContent = error.message;
+  }
+}
+function renderLegacyBotNote() {
+  const bot = state.agentMigration?.bot;
+  if (!bot) return;
+  const projectId = byId('agent-form').elements.projectId.value;
+  const mapping = bot.mappings.find((item) => item.projectId === projectId);
+  const mapped = mapping && state.overview.agents.find((agent) => agent.id === mapping.agentId);
+  const notes = ['旧角色 · ' + bot.oldRole, bot.wasEnabled ? '旧配置已启用' : '旧配置已停用'];
+  const collaboration = bot.collaboration;
+  if (collaboration) {
+    if (collaboration.teamLeader) notes.push('旧团队负责人 ' + collaboration.teamLeader);
+    if (collaboration.reviewBy) notes.push('旧审查 Bot ' + collaboration.reviewBy);
+    notes.push('旧协作上限 ' + collaboration.maxRounds + ' 轮');
+  }
+  if (bot.instructionsTooLong) notes.push('旧提示词超过 3,000 字符，请填写可迁移的角色指引。');
+  if (bot.skillNames.length) {
+    notes.push('旧 Skills · ' + bot.skillNames.join('、') + (bot.remainingSkillCount ? '、另有 ' + bot.remainingSkillCount + ' 个' : '') +
+      '。可在目标项目中预览后绑定。');
+  }
+  if (mapping) notes.push('此项目已迁移为 ' + (mapped?.name ?? '现有 Agent') + '。可在列表中编辑。');
+  byId('agent-legacy-note').textContent = notes.join(' · ');
+}
+async function previewLegacyBot(recordId) {
+  const migration = state.agentMigration;
+  if (!migration) return;
+  const note = byId('agent-legacy-note');
+  migration.bot = undefined;
+  note.textContent = '';
+  if (!recordId) return;
+  note.textContent = '正在读取旧配置…';
+  const current = () => state.agentMigration === migration && byId('agent-legacy-bot').value === recordId;
+  try {
+    const { bot } = await api('/agents/legacy-bots?id=' + encodeURIComponent(recordId));
+    if (!current()) return;
+    migration.bot = bot;
+    const { name, runtimeId, instructions, enabled } = byId('agent-form').elements;
+    name.value = bot.botId;
+    runtimeId.value = bot.runtimeId;
+    instructions.value = bot.instructions;
+    enabled.checked = false;
+    state.agentSkills.selected.length = 0;
+    renderBoundSkills();
+    resetSkillPreview();
+    renderLegacyBotNote();
+  } catch (error) {
+    if (current()) note.textContent = error.message;
+  }
+}
+function renderAgentPolicy() {
+  const { role, requireApproval } = byId('agent-form').elements;
+  const readOnly = role.value !== 'developer';
+  byId('agent-approval-field').hidden = requireApproval.disabled = readOnly;
+  byId('agent-readonly-note').hidden = !readOnly;
+}
+function skillLabel(skill) {
+  return skill.name + ' · .' + skill.source + ' · ' + skill.blob.slice(0, 8);
+}
+function renderBoundSkills() {
+  const { selected } = state.agentSkills;
+  const root = byId('agent-bound-skills');
+  root.replaceChildren(...selected.map((skill, index) => {
+    const item = el('li');
+    const actions = el('div', undefined, 'inline-actions');
+    const moveUp = button('上移', () => {
+      [selected[index - 1], selected[index]] = [selected[index], selected[index - 1]];
+      renderBoundSkills();
+      root.children[index - 1].querySelector('button:not(:disabled)').focus();
+    }, 'quiet');
+    moveUp.setAttribute('aria-label', '上移 ' + skill.name);
+    moveUp.disabled = index === 0;
+    const remove = button('移除', () => {
+      selected.splice(index, 1);
+      renderBoundSkills();
+      const picker = byId('agent-skill-choice');
+      (picker.disabled ? byId('agent-form').querySelector('[type=submit]') : picker).focus();
+    }, 'quiet');
+    remove.setAttribute('aria-label', '移除 ' + skill.name);
+    actions.append(moveUp, remove);
+    item.append(el('span', skillLabel(skill), 'field-note'), actions);
+    return item;
+  }));
+}
+function resetSkillPreview() {
+  state.agentSkills.preview = undefined;
+  byId('agent-skill-preview').disabled = !byId('agent-skill-choice').value;
+  byId('agent-skill-reading').hidden = true;
+  byId('agent-skill-reading').open = false;
+  byId('agent-skill-content').textContent = '';
+  byId('agent-skill-attach').hidden = true;
+}
+async function loadAgentSkills(projectId, selected = []) {
+  const scope = { projectId, selected: [...selected], catalog: [] };
+  state.agentSkills = scope;
+  renderBoundSkills();
+  const picker = byId('agent-skill-choice');
+  const status = byId('agent-skill-status');
+  picker.replaceChildren(new Option('选择 Skill', ''));
+  picker.disabled = true;
+  resetSkillPreview();
+  status.textContent = projectId ? '正在读取项目 Skill…' : '选择目标项目后可查看 Skills。';
+  if (!projectId) return;
+  try {
+    const { skills } = await api('/projects/' + projectId + '/skills');
+    if (state.agentSkills !== scope) return;
+    scope.catalog = skills;
+    picker.append(...skills.map((skill) => new Option(skillLabel(skill), skill.name)));
+    picker.disabled = !skills.length;
+    status.textContent = skills.length ? '' : '当前提交中没有可选的 Skill。';
+  } catch (error) {
+    if (state.agentSkills === scope) status.textContent = error.message;
+  }
+}
+async function previewAgentSkill() {
+  const scope = state.agentSkills;
+  const picker = byId('agent-skill-choice');
+  const ref = scope.catalog.find((skill) => skill.name === picker.value);
+  if (!ref) return;
+  const trigger = byId('agent-skill-preview');
+  const status = byId('agent-skill-status');
+  resetSkillPreview();
+  trigger.disabled = true;
+  picker.disabled = true;
+  status.textContent = '正在读取预览…';
+  try {
+    const { skill } = await api('/projects/' + scope.projectId + '/skills?' + new URLSearchParams(ref));
+    if (state.agentSkills !== scope) return;
+    const { content, ...snapshot } = skill;
+    scope.preview = snapshot;
+    byId('agent-skill-content').textContent = content;
+    byId('agent-skill-reading').hidden = false;
+    byId('agent-skill-reading').open = true;
+    byId('agent-skill-attach').hidden = false;
+    status.textContent = '';
+  } catch (error) {
+    if (state.agentSkills === scope) status.textContent = error.message;
+  } finally {
+    if (state.agentSkills === scope) picker.disabled = trigger.disabled = false;
+  }
+}
+function renderSettings() {
+  const runtimes = runtimeOptions().map((runtime) => {
+    const entry = el('article', undefined, 'project-entry');
+    entry.append(el('h3', runtime.label), statusDetails([
+      ['本机启动能力', runtime.available ? '已通过探测' : '不可用'],
+      ['CLI 版本', runtime.version], ['指定模型', runtime.model ?? '执行器默认模型'],
+      ...(runtime.transport ? [['模型请求', runtime.transport === 'chatgpt-http' ? 'ChatGPT HTTPS' : runtime.transport]] : []),
+    ]));
+    return entry;
+  });
+  byId('runtime-list').replaceChildren(el('p', '并发上限 · ' + (state.overview.maxConcurrentRuns ?? 2), 'field-note'),
+    ...runtimes, el('h2', '授权目录'),
+    ...state.overview.roots.map((root) => el('p', root, 'row-meta')));
+  if (!state.overview.roots.length) byId('runtime-list').append(el('p', '请在启动时通过 --allow 授权项目所在的目录。', 'field-note'));
+}
+function renderChannels(feishu) {
+  const names = {
+    connected: '已连接', connecting: '连接中', reconnecting: '重新连接中', disabled: '已停用',
+    missing_credentials: '缺少环境变量', invalid_credentials: '凭证格式有误', identity_mismatch: 'App ID 与此实例不匹配',
+    duplicate_app: 'App ID 已绑定其他实例', failed: '连接失败', degraded: '初始化失败', inspection: '恢复检查中', idle: '离线',
+  };
+  const writable = feishu.manageable && !state.overview.inspection;
+  const list = byId('channel-list');
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.feishuAction;
+  byId('feishu-create').disabled = !writable;
+  list.replaceChildren(el('h3', '飞书'));
+  if (feishu.configurationError) list.append(el('p', '启动配置文件未能导入。请核对文件或从工作台添加实例。', 'field-note'));
+  if (!feishu.instances.length) list.append(el('p', '暂无飞书实例。', 'empty'));
+  for (const instance of feishu.instances) {
+    const row = el('article', undefined, 'project-entry');
+    row.append(el('h3', instance.id), el('p', names[instance.state] ?? '离线', 'row-meta'));
+    if (instance.state === 'missing_credentials') row.append(el('p',
+      '在本机启动环境中设置 ' + instance.appIdEnv + ' 和 ' + instance.appSecretEnv + '。', 'field-note'));
+    if (writable) {
+      const actions = el('div', undefined, 'inline-actions');
+      const edit = button('编辑', () => editFeishu(instance), 'quiet');
+      edit.setAttribute('aria-label', '编辑飞书实例 ' + instance.id);
+      edit.dataset.feishuAction = instance.id + ':edit';
+      const toggle = button(instance.enabled ? '停用' : '启用', async (event) => {
+        const input = { appIdEnv: instance.appIdEnv, appSecretEnv: instance.appSecretEnv,
+          botOpenId: instance.botOpenId ?? undefined, version: instance.version, enabled: !instance.enabled };
+        const status = byId('feishu-status');
+        status.textContent = '';
+        if (await mutate('/channels/feishu/' + instance.id, input, event.currentTarget, status)) {
+          status.textContent = instance.enabled ? '飞书实例已停用。' : '已保存启用设置。';
+        }
+      }, 'quiet');
+      toggle.dataset.feishuAction = instance.id + ':toggle';
+      toggle.setAttribute('aria-label', (instance.enabled ? '停用 ' : '启用 ') + instance.id);
+      actions.append(edit, toggle);
+      row.append(actions);
+    }
+    list.append(row);
+  }
+  if (focused) list.querySelector('[data-feishu-action="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+}
+function editFeishu(instance) {
+  const form = byId('feishu-form');
+  form.reset();
+  form.elements.id.disabled = Boolean(instance);
+  if (instance) {
+    for (const key of ['id', 'appIdEnv', 'appSecretEnv', 'botOpenId']) form.elements[key].value = instance[key] ?? '';
+    form.elements.enabled.checked = instance.enabled;
+  }
+  state.feishuEdit = instance;
+  byId('feishu-title').textContent = instance ? '编辑飞书实例' : '新建飞书实例';
+  byId('feishu-error').textContent = '';
+  byId('feishu-dialog').showModal();
+  (instance ? form.elements.appIdEnv : form.elements.id).focus();
+}
+
+function renderAudit({ entries }) {
+  const reasons = {
+    invalid_host: '工作台地址不受信任', untrusted_origin: '请求来源不受信任', owner_auth_required: '需要工作台登录',
+    invalid_access_code: '本机访问码无效', legacy_auth_required: '旧调度接口未授权', project_scope: '项目目录超出授权范围',
+    file_scope: '文件超出读写范围或不受支持', session_scope: '会话或隔离副本超出授权范围',
+    approval_scope: '审批摘要、状态或有效期不匹配', topic_scope: '飞书操作者或话题超出绑定范围',
+    agent_scope: 'Agent 已停用或不符合项目、会话或角色要求',
+    skill_scope: 'Skill 超出项目当前提交的目录范围',
+    channel_scope: '飞书 App ID 与实例绑定冲突',
+  };
+  const sources = { http: '工作台 API', websocket: '实时事件', feishu: '飞书', runtime: '执行器' };
+  const operations = {
+    workbench: '访问工作台', login: '登录', projects: '项目', tasks: '任务', approvals: '审批', schedules: '计划', agents: 'Agent',
+    legacy_schedules: '旧调度接口', channels: '渠道配置', topics: '话题绑定', backups: '备份', audit: '查询审计', subscribe: '订阅事件',
+    topic_message: '话题消息', status_card: '状态卡片', execute: '执行任务', apply_approval: '应用写入审批',
+  };
+  const root = byId('audit-list');
+  if (!entries.length) {
+    root.replaceChildren(el('p', '暂无权限拒绝记录。', 'empty'));
+    return;
+  }
+  root.replaceChildren(...entries.map((entry) => {
+    const row = el('article', undefined, 'project-entry');
+    row.append(el('h3', reasons[entry.reason] ?? '权限拒绝'), el('p',
+      [sources[entry.source], operations[entry.operation], new Date(entry.occurred_at).toLocaleString()].filter(Boolean).join(' · '),
+      'row-meta'));
+    if (entry.request_id || entry.run_id) {
+      row.append(el('p', entry.request_id ? '请求 ' + entry.request_id : 'Run ' + entry.run_id, 'row-meta'));
+    }
+    return row;
+  }));
+}
+
+async function refreshSettings() {
+  const views = [
+    ['/channels', 'feishu', ({ feishu }) => renderChannels(feishu), 'channel-list', '暂时无法读取渠道状态。'],
+    ['/topics', 'topicBindings', ({ topics }) => renderTopics(topics), 'topic-list', '暂时无法读取话题绑定。'],
+    ['/backups', 'backups', renderBackups, 'backup-list', '暂时无法读取本机备份。'],
+    ['/audit', 'securityAudit', renderAudit, 'audit-list', '暂时无法读取权限拒绝记录。'],
+  ];
+  await Promise.all(views.map(async ([path, key, render, target, message]) => {
+    try {
+      const value = await api(path);
+      if (JSON.stringify(state[key]) !== JSON.stringify(value)) {
+        state[key] = value;
+        render(value);
+      }
+    } catch {
+      state[key] = undefined;
+      byId(target).textContent = message;
+      if (key === 'backups') byId('backup-create').disabled = true;
+      if (key === 'topicBindings') byId('topic-create').disabled = true;
+      if (key === 'feishu') byId('feishu-create').disabled = true;
+    }
+  }));
+}
+
+function renderTopics(topics) {
+  const root = byId('topic-list');
+  const focus = root.contains(document.activeElement) ? document.activeElement.dataset.topicAction : undefined;
+  root.replaceChildren();
+  if (!topics.length) root.append(el('p', '暂无绑定的话题。', 'empty'));
+  byId('topic-create').disabled = state.overview.inspection || !state.overview.tasks.length;
+  for (const current of topics) {
+    const entry = el('article', undefined, 'project-entry');
+    const scope = { channel: current.channel, chatId: current.chat_id, threadId: current.thread_id, expectedRevision: current.revision };
+    const key = JSON.stringify([scope.channel, scope.chatId, scope.threadId]);
+    const actions = el('div', undefined, 'inline-actions');
+    const edit = button('修改绑定', () => openTopic(current), 'quiet');
+    edit.dataset.topicAction = key + ':edit';
+    const remove = button('解除绑定', async (event) => {
+      if (!window.confirm('解除飞书话题 ' + scope.threadId + ' 的绑定？')) return;
+      const status = byId('topic-status');
+      status.textContent = '';
+      if (await mutate('/topics/unbind', scope, event.currentTarget, status)) {
+        status.textContent = '已解除绑定。';
+        byId('topic-create').focus();
+      }
+    }, 'quiet');
+    edit.disabled = remove.disabled = Boolean(state.overview.inspection);
+    remove.dataset.topicAction = key + ':remove';
+    actions.append(edit, remove);
+    entry.append(el('h3', current.task_title ?? current.task_id),
+      statusDetails([['Bot 实例', scope.channel], ['群或私聊', scope.chatId], ['话题', scope.threadId],
+        ['操作者', current.actor_id], ['通知', current.notify ? '已开启' : '已关闭']]), actions);
+    root.append(entry);
+  }
+  if (focus) root.querySelector('[data-topic-action="' + CSS.escape(focus) + '"]')?.focus({ preventScroll: true });
+}
+
+function topicNotificationFields() {
+  const { notify, anchorMessageId } = byId('topic-form').elements;
+  byId('topic-anchor-field').hidden = !notify.checked;
+  anchorMessageId.required = notify.checked;
+  anchorMessageId.disabled = !notify.checked;
+}
+
+async function openTopic(current) {
+  const form = byId('topic-form');
+  form.reset();
+  byId('topic-error').textContent = '';
+  byId('topic-title').textContent = current ? '修改飞书话题绑定' : '绑定飞书话题';
+  const context = state.topicEdit = { current, candidates: [] };
+  for (const [name, value] of Object.entries({ channel: current?.channel, chatId: current?.chat_id, threadId: current?.thread_id })) {
+    form.elements[name].readOnly = Boolean(current);
+    form.elements[name].value = value ?? '';
+  }
+  form.elements.actorId.value = current?.actor_id ?? '';
+  form.elements.notify.checked = Boolean(current?.notify);
+  form.elements.anchorMessageId.value = current?.anchor_message_id ?? '';
+  const tasks = state.overview.tasks;
+  const options = tasks.map(({ title, project_name, id }) => new Option(project_name + ' · ' + title, id));
+  if (current && !tasks.some(({ id }) => id === current.task_id)) {
+    options.push(new Option(current.task_title ?? current.task_id, current.task_id));
+  }
+  form.elements.taskId.replaceChildren(new Option('选择一个任务', ''), ...options);
+  if (current) form.elements.taskId.value = current.task_id;
+  byId('topic-candidate-field').hidden = true;
+  topicNotificationFields();
+  byId('topic-dialog').showModal();
+  (current ? form.elements.actorId : form.elements.channel).focus();
+  if (current) return;
+  try {
+    const { candidates } = await api('/topics/candidates');
+    if (state.topicEdit !== context || !byId('topic-dialog').open) return;
+    context.candidates = candidates.filter((item) => item.botId && item.chatId && item.threadId);
+    if (!context.candidates.length) return;
+    form.elements.candidate.replaceChildren(new Option('手动输入', ''), ...context.candidates
+      .map((item) => new Option(item.botId + ' · ' + item.threadId, item.id)));
+    byId('topic-candidate-field').hidden = false;
+  } catch { /* Manual binding remains available. */ }
+}
+
+function renderBackups({ snapshots, directory }) {
+  byId('backup-create').disabled = Boolean(state.backupBusy);
+  const root = byId('backup-list');
+  root.replaceChildren(el('p', directory, 'row-meta'));
+  if (!snapshots.length) root.append(el('p', '暂无备份。', 'empty'));
+  for (const snapshot of snapshots) {
+    const entry = el('article', undefined, 'project-entry');
+    entry.append(el('h3', snapshot.damaged ? '备份清单无法读取' : new Date(snapshot.createdAt).toLocaleString()),
+      el('p', snapshot.damaged ? snapshot.id : 'Schema ' + snapshot.schemaVersion, 'row-meta'));
+    if (!snapshot.damaged) {
+      const restore = button('恢复到独立目录', () => backupOperation(snapshot.id), 'quiet');
+      restore.disabled = Boolean(state.backupBusy);
+      entry.append(restore);
+    }
+    root.append(entry);
+  }
+}
+
+async function backupOperation(id) {
+  const status = byId('backup-status');
+  if (!state.connected || state.backupBusy) return;
+  state.backupBusy = true;
+  renderBackups(state.backups);
+  status.textContent = id ? '正在校验并恢复…' : '正在创建备份…';
+  try {
+    if (id) {
+      const { path } = await api('/backups/restore', { id });
+      status.textContent = '已验证并恢复到 ' + path;
+    } else {
+      await api('/backups', {});
+      status.textContent = '备份已创建。';
+    }
+  } catch (error) { status.textContent = error.message; }
+  finally {
+    state.backupBusy = false;
+    if (state.backups) renderBackups(state.backups);
+    await refresh(true);
+    if (state.view === 'settings') byId('backup-create').focus();
+  }
+}
+
+function statusDetails(items) {
+  const list = el('dl', undefined, 'definition');
+  for (const [label, value] of items) list.append(el('dt', label), el('dd', value ?? '—'));
+  return list;
+}
+function roleDispatch(label, role, projectId, path, fields, previous, legacyReviewer) {
+  const candidates = projectAgents(projectId, role);
+  const suggested = candidates.find((agent) => agent.id === legacyReviewer?.agentId);
+  const selection = previous ?? (suggested ? agentOptionValue(suggested) : '');
+  const group = el('div', undefined, 'inline-actions');
+  const picker = el('select');
+  if (candidates.length || selection) {
+    picker.dataset.dispatch = path + (fields.runId ?? '');
+    picker.setAttribute('aria-label', role === 'product' ? '选择产品 Agent' : '选择审查 Agent');
+    picker.append(new Option('沿用任务的执行器', ''),
+      ...candidates.map((agent) => new Option(agentVersion(agent) + (agent === suggested ? ' · 旧审查关系' : ''),
+        agentOptionValue(agent))));
+    if (selection && ![...picker.options].some((option) => option.value === selection)) {
+      picker.add(new Option('原选项已更新或不可用，请重新选择', selection));
+    }
+    picker.value = selection;
+    group.append(picker);
+  }
+  group.append(button(label, (event) => mutate(path,
+    { ...fields, agent: selectedAgentRef(picker.value) }, event.currentTarget), 'quiet'));
+  if (legacyReviewer && !suggested) group.append(el('p',
+    '旧审查 Bot ' + legacyReviewer.botId + ' 尚无可用的项目审查 Agent。', 'field-note'));
+  return group;
+}
+function renderDetail() {
+  const root = byId('detail');
+  const selectedAgents = new Map([...root.querySelectorAll('select[data-dispatch]')]
+    .map((picker) => [picker.dataset.dispatch, picker.value]));
+  root.replaceChildren();
+  if (!state.detail) {
+    root.append(el('h2', '任务详情'), el('p', '选择一项任务，查看执行记录和验收证据。', 'field-note'));
+    return;
+  }
+  const { task, capabilities, agent, project, session, runs, acceptance, paths, plans, approval, approvals, reviews, parent, planJobs,
+    legacyReviewer, team } = state.detail;
+  const canAccept = capabilities ? Boolean(capabilities.accept) : task.state === 'review_required';
+  const run = runs[0];
+  const writable = !state.overview?.inspection;
+  const stopping = run?.state === 'running' && Boolean(run.stop_requested);
+  root.append(el('h2', task.title));
+  const title = el('div', undefined, 'status-line');
+  title.append(badge(task.state, stopping), el('span', project.name, 'field-note'));
+  if (agent) title.append(el('span', [agentVersion(agent), roleLabels[agent.role]].filter(Boolean).join(' · '), 'field-note'));
+  root.append(title, el('p', run?.attempt_no > 1 ? run.instruction : task.description));
+  if (team) root.append(el('p', ['团队：' + team.teamName, '阶段：' + (stageLabels[team.stage] ?? team.stage),
+    roleLabels[team.role] ?? team.role, team.round ? '第 ' + team.round + ' 轮' : null,
+    '审查 ' + team.reviewRounds + '/' + team.maxReviewRounds].filter(Boolean).join(' · '), 'field-note'));
+  if (task.state === 'queued' && agent?.enabled === false) root.append(el('p', '等待重新启用 Agent。', 'field-note'));
+  if (run?.error) root.append(el('p', run.error, 'notice'));
+  if (writable && canAccept) root.append(el('p', '核对差异和检查记录后，可接受成果或退回。', 'field-note'));
+  if (writable && task.state === 'review_required' && !canAccept) root.append(el('p', '团队审查尚未结束，进入待验收阶段后才可验收。', 'field-note'));
+  const actions = el('div', undefined, 'actions');
+  if (writable && canAccept) {
+    actions.append(button('接受成果', (event) => runAction('accept', {}, event.currentTarget), 'primary'),
+      button('退回并继续', openRework));
+  } else if (writable && ['blocked', 'failed', 'cancelled'].includes(task.state)) {
+    actions.append(button('检查后重试', openRework));
+  } else if (writable && ['running', 'queued'].includes(task.state)) {
+    const stop = button(stopping ? '正在停止…' : '停止执行', (event) => runAction('stop', {}, event.currentTarget));
+    stop.disabled = stopping;
+    actions.append(stop);
+  }
+  if (actions.childNodes.length) root.append(actions);
+  if (parent) {
+    root.append(button(parent.mode === 'plan' ? '查看所属任务' : '查看开发任务', () => selectTask(parent.task_id), 'quiet'));
+  }
+  if (task.state === 'draft' || plans.length || (!parent && ['review_required','blocked','failed','cancelled'].includes(task.state))) {
+    const plan = el('section');
+    plan.append(el('h3', '方案与工单'));
+    if (!plans.length && task.state === 'draft') plan.append(el('p', '填写澄清、Spec 和 Tickets，确认该版本后开始执行。', 'field-note'));
+    if (writable && !parent && ['draft','review_required','blocked','failed','cancelled'].includes(task.state)) {
+      plan.append(button(plans.length ? '提交方案修订' : '填写方案', openPlan, 'quiet'));
+    }
+    if (writable && task.state === 'draft' && !planJobs.some((job) => ['queued','running'].includes(job.state))) {
+      const path = '/tasks/' + task.id + '/plan';
+      plan.append(roleDispatch('让产品角色拟方案', 'product', project.id, path,
+        { command: 'generate', version: task.version }, selectedAgents.get(path)));
+    }
+    for (const job of planJobs) {
+      plan.append(button('产品角色 · ' + (labels[job.state] ?? job.state), () => selectTask(job.child_task_id), 'quiet'));
+      if (job.draft && job.result_revision === null) {
+        const concurrent = el('details');
+        concurrent.append(el('summary', '查看未采用的并行草稿'), el('pre', job.draft.spec), el('pre', job.draft.tickets));
+        plan.append(concurrent);
+      }
+    }
+    for (const entry of plans) {
+      const revision = el('details');
+      revision.open = task.state === 'draft' && entry === plans[0];
+      revision.append(el('summary', 'v' + entry.revision + (entry.confirmed_at ? ' · 已确认' : entry === plans[0] ? ' · 待确认' : ' · 已被替代')));
+      if (entry.questions) revision.append(el('h3', '澄清'), el('pre', entry.questions));
+      revision.append(el('h3', 'Spec'), el('pre', entry.spec), el('h3', 'Tickets'), el('pre', entry.tickets));
+      const tools = el('div', undefined, 'actions');
+      tools.append(button('下载 Spec', () => downloadText('spec-v' + entry.revision + '.md', entry.spec)),
+        button('下载 Tickets', () => downloadText('tickets-v' + entry.revision + '.md', entry.tickets)));
+      if (writable && task.state === 'draft' && entry === plans[0] && !entry.confirmed_at) {
+        tools.append(button('确认这版并执行', (event) => mutate('/tasks/' + task.id + '/plan',
+          { command: 'confirm', version: task.version, revision: entry.revision }, event.currentTarget), 'primary'));
+      }
+      revision.append(tools);
+      plan.append(revision);
+    }
+    root.append(plan);
+  }
+  if (approval && ['pending','approved','consuming'].includes(approval.state)) {
+    const panel = el('section');
+    panel.append(el('h3', '写入审批'), el('p', '目标：此任务的隔离副本。有效期至 ' +
+      new Date(approval.expires_at).toLocaleString(), 'field-note'));
+    if (approval.state === 'pending') {
+      for (const edit of approval.edits) {
+        const file = el('details');
+        file.append(el('summary', edit.path), el('pre', edit.content));
+        panel.append(file);
+      }
+      const tools = el('div', undefined, 'actions');
+      for (const [label, decision, style] of [['批准这次写入','approve','primary'],['拒绝写入','reject','quiet']]) {
+        if (writable) tools.append(button(label, (event) => mutate('/approvals/' + approval.id,
+          { digest: approval.digest, decision }, event.currentTarget), style));
+      }
+      panel.append(tools);
+    } else panel.append(el('p', '批准已记录，正在核对文件和应用提案。', 'field-note'));
+    root.append(panel);
+  }
+  if (reviews.length) {
+    const review = el('section');
+    review.append(el('h3', '审查回传'));
+    for (const entry of reviews) {
+      const verdict = entry.verdict === 'approved' ? ' · 通过' : entry.verdict === 'changes_requested' ? ' · 要求返工' : '';
+      const row = button('查看审查 · ' + labels[entry.state] + verdict, () => selectTask(entry.child_task_id), 'quiet');
+      review.append(row);
+      if (entry.summary) review.append(el('p', entry.summary));
+      if (entry.feedback) review.append(el('p', '审查结论：' + entry.feedback, 'field-note'));
+    }
+    root.append(review);
+  }
+  const scope = el('details', undefined, 'scope');
+  scope.append(el('summary', '执行范围'), statusDetails([
+    ['任务 ID', task.id], ['Runtime', run?.runtime?.label ?? state.overview?.runtime.label],
+    ...(parent ? [['只读输入', parent.mode === 'plan' ? '需求、验收标准和选定文件的路径' : '指定 Run 的差异和检查记录']]
+      : [['隔离副本', session.workspace], ['所选文件', paths.join('、')]]),
+    ['验收标准', acceptance || '未填写'],
+    ['原生会话', session.native_session_id ?? '尚未建立'],
+    ...(run?.attempt_no > 1 ? [['原始需求', task.description]] : []),
+  ]));
+  const history = el('section');
+  history.append(el('h3', '执行记录'));
+  for (const attempt of runs) {
+    const panel = el('details');
+    panel.open = attempt.id === run.id;
+    const summary = el('summary', '第 ' + attempt.attempt_no + ' 次执行 · ' + (labels[attempt.state] ?? attempt.state));
+    panel.append(summary, statusDetails([
+      ['Run', attempt.id], ['这次要求', attempt.instruction],
+      ...(attempt.runtime?.skills?.length ? [['Skills', attempt.runtime.skills.map(skillLabel).join('、')]] : []),
+      ...(attempt.native_session_id ? [[attempt.resumed ? '已续接会话' : '已建立会话', attempt.native_session_id]] : []),
+    ]));
+    if (attempt.error) panel.append(el('p', attempt.error, 'field-note'));
+    const decision = approvals.find((entry) => entry.run_id === attempt.id);
+    if (decision && !['pending','approved','consuming'].includes(decision.state)) {
+      const states = { consumed: '已批准并写入', rejected: '已拒绝', expired: '已过期', interrupted: '应用时中断', failed: '应用失败' };
+      panel.append(el('p', '写入审批 · ' + (states[decision.state] ?? decision.state), 'field-note'));
+    }
+    if (attempt.evidence) {
+      const evidence = attempt.evidence;
+      panel.append(el('h3', '执行器摘要'), el('p', evidence.summary),
+        statusDetails([['基线提交', evidence.revision], ['本次变更', evidence.changes.map((change) => change.path).join('、') || '没有文件变更']]));
+      panel.append(el('h3', '核对记录'));
+      const checkList = el('ul', undefined, 'checks');
+      for (const check of evidence.checks) {
+        const item = el('li', checks[check.status] + ' · ' + check.name);
+        item.append(el('small', check.detail));
+        checkList.append(item);
+      }
+      panel.append(checkList);
+      if (evidence.diff) {
+        const diff = el('details');
+        diff.append(el('summary', '查看实际差异'), el('pre', evidence.diff));
+        panel.append(diff);
+        if (attempt.state === 'succeeded' && evidence.changes.length) {
+          const download = el('a', '下载补丁', 'patch-download');
+          download.href = '/api/v1/tasks/' + task.id + '/runs/' + attempt.id + '/patch';
+          download.download = 'agentos-' + attempt.id + '.patch';
+          const guidance = el('p', '本补丁包含这次执行相对其输入文件的改动。应用前先运行 ', 'field-note');
+          guidance.append(el('code', 'git apply --check -p2 <补丁文件>'), document.createTextNode('。'));
+          panel.append(download, guidance);
+        }
+      }
+      if (writable && !parent && attempt.state === 'succeeded' && !reviews.some((entry) => entry.parent_run_id === attempt.id)) {
+        const path = '/tasks/' + task.id + '/review';
+        panel.append(roleDispatch('发给审查', 'reviewer', project.id, path,
+          { runId: attempt.id }, selectedAgents.get(path + attempt.id), legacyReviewer));
+      }
+    }
+    history.append(panel);
+  }
+  root.append(history, scope);
+}
+async function selectTask(id, view = 'work') {
+  state.id = id;
+  state.detail = null;
+  show(view);
+  renderQueue();
+  if (view === 'decisions' && state.decisions) renderDecisions();
+  renderDetail();
+  try {
+    const detail = await api('/tasks/' + id);
+    if (state.id !== id) return;
+    state.detail = detail;
+    renderDetail();
+    if (state.view !== view) return;
+    if (view === 'decisions') byId('detail').focus({ preventScroll: true });
+    if (window.matchMedia('(max-width: 750px)').matches) byId('detail').scrollIntoView({ block: 'start' });
+  } catch (error) { notice(error.message); }
+}
+function renderOverview(previous) {
+  const overview = state.overview;
+  renderFirstRun();
+  byId('restore-inspection').hidden = !overview.inspection;
+  byId('schedule-form').hidden = Boolean(overview.inspection);
+  byId('runtime-version').textContent = (overview.runtimes ?? [overview.runtime])
+    .filter((runtime) => runtime.available).map((runtime) => runtime.label + ' · ' + runtime.version).join(' / ') ||
+    '执行器不可用';
+  renderQueue();
+  const projectsChanged = JSON.stringify(overview.projects) !== JSON.stringify(previous?.projects);
+  const runtimesChanged = JSON.stringify(overview.runtimes ?? overview.runtime) !== JSON.stringify(previous?.runtimes ?? previous?.runtime);
+  const agentsChanged = JSON.stringify(overview.agents) !== JSON.stringify(previous?.agents);
+  const teamsChanged = JSON.stringify(overview.teams) !== JSON.stringify(previous?.teams) ||
+    JSON.stringify(overview.teamRuns) !== JSON.stringify(previous?.teamRuns);
+  if (projectsChanged || JSON.stringify(overview.roots) !== JSON.stringify(previous?.roots)) renderProjects();
+  if (projectsChanged) {
+    const picker = byId('schedule-project');
+    const selected = picker.value;
+    picker.replaceChildren(...overview.projects.map((project) => new Option(project.name, project.id)));
+    if (overview.projects.some((project) => project.id === selected)) picker.value = selected;
+    const decisionPicker = byId('decision-project');
+    const decisionProject = decisionPicker.value;
+    decisionPicker.replaceChildren(new Option('全部项目', ''),
+      ...overview.projects.map((project) => new Option(project.name, project.id)));
+    if (overview.projects.some((project) => project.id === decisionProject)) decisionPicker.value = decisionProject;
+  }
+  if (runtimesChanged) {
+    const picker = byId('schedule-runtime');
+    const selected = picker.value;
+    picker.replaceChildren(new Option('默认 · ' + overview.runtime.label, ''), ...runtimeOptions()
+      .filter((runtime) => runtime.available).map((runtime) => new Option(runtime.label, runtime.id)));
+    if ([...picker.options].some((option) => option.value === selected)) picker.value = selected;
+  }
+  if (runtimesChanged || JSON.stringify(overview.roots) !== JSON.stringify(previous?.roots)) renderSettings();
+  if (projectsChanged || runtimesChanged || agentsChanged) updateScheduleAgentOptions();
+  if (projectsChanged || runtimesChanged || agentsChanged || overview.inspection !== previous?.inspection) renderAgents();
+  if (teamsChanged || projectsChanged || agentsChanged) renderTeams();
+  if ((runtimesChanged || agentsChanged) && state.schedules && state.view === 'schedules') renderSchedules();
+  byId('agent-create').disabled = overview.inspection || !overview.projects.length;
+  byId('agent-migrate').disabled = overview.inspection || !overview.projects.length;
+  byId('topic-create').disabled = overview.inspection || !state.topicBindings || !overview.tasks.length;
+  if (projectsChanged || runtimesChanged || JSON.stringify(overview.sessions) !== JSON.stringify(previous?.sessions)) renderSessions();
+}
+let stream;
+let nextConnection = 0;
+function openEvents() {
+  if (stream || Date.now() < nextConnection || !Number.isSafeInteger(state.overview?.cursor)) return;
+  const socket = new WebSocket('ws://' + location.host + '/api/v1/ws');
+  stream = socket;
+  let latestEvent = 0;
+  let eventRefresh;
+  socket.addEventListener('open', () => socket.send(JSON.stringify({ op: 'subscribe', after: state.overview.cursor })));
+  socket.addEventListener('message', (event) => {
+    if (stream !== socket) return;
+    const update = JSON.parse(event.data);
+    if (update.type === 'resync_required') {
+      latestEvent = 0;
+      clearTimeout(eventRefresh);
+      eventRefresh = undefined;
+      void refresh(true);
+      return;
+    }
+    if (update.type !== 'events' && update.type !== 'snapshot') return;
+    latestEvent = Math.max(latestEvent, update.cursor);
+    if (state.overview.cursor >= latestEvent) return;
+    if (!eventRefresh) eventRefresh = setTimeout(async () => {
+      eventRefresh = undefined;
+      await refresh();
+      if (stream === socket && state.connected && state.overview.cursor < latestEvent) await refresh(true);
+    }, 80);
+  });
+  socket.addEventListener('close', () => {
+    clearTimeout(eventRefresh);
+    if (stream !== socket) return;
+    stream = undefined;
+    nextConnection = Date.now() + 3000;
+  });
+}
+let refreshJob;
+let refreshRequested = false;
+function refresh(force = false) {
+  if (refreshJob) {
+    if (force) refreshRequested = true;
+    return refreshJob;
+  }
+  refreshJob = (async () => {
+    do {
+      refreshRequested = false;
+      await fetchOverview();
+    } while (refreshRequested);
+  })().finally(() => { refreshJob = null; });
+  return refreshJob;
+}
+async function fetchOverview() {
+  try {
+    const overview = await api('/overview');
+    const previous = state.overview;
+    const changed = JSON.stringify(overview) !== JSON.stringify(previous);
+    const taskId = state.id;
+    state.overview = overview;
+    state.connected = true;
+    if (previous && overview.cursor < previous.cursor && stream) {
+      stream.close();
+      stream = undefined;
+    }
+    openEvents();
+    byId('signin').hidden = true;
+    byId('workspace').hidden = false;
+    byId('connection').textContent = '本机已连接';
+    if (changed) renderOverview(previous);
+    if (state.view === 'settings') await refreshSettings();
+    if (state.view === 'decisions') await refreshDecisions();
+    if (state.view === 'schedules') {
+      const schedules = await api('/schedules');
+      if (JSON.stringify(schedules) !== JSON.stringify(state.schedules)) { state.schedules = schedules; renderSchedules(); }
+    }
+    if (taskId) {
+      try {
+        const latest = await api('/tasks/' + taskId);
+        if (state.id === taskId && (JSON.stringify(latest) !== JSON.stringify(state.detail) ||
+          JSON.stringify(overview.agents) !== JSON.stringify(previous?.agents))) {
+          state.detail = latest;
+          renderDetail();
+        }
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        if (state.id === taskId) {
+          state.id = state.detail = null;
+          renderFirstRun();
+          renderQueue();
+          renderDetail();
+          notice('上次打开的任务在当前数据中不存在。');
+        }
+      }
+    }
+  } catch (error) {
+    state.connected = false;
+    if (error.status === 401) {
+      byId('signin').hidden = false;
+      byId('workspace').hidden = true;
+    } else {
+      byId('connection').textContent = '未连接 · 保留上次同步';
+      if (!state.overview) byId('signin').hidden = false;
+    }
+  }
+}
+async function login(token) {
+  try {
+    await api('/login', { token });
+    byId('login-error').textContent = '';
+    await refresh(true);
+  } catch (error) { byId('signin').hidden = false; byId('login-error').textContent = error.message; }
+}
+async function runAction(command, extras, trigger, errorNode) {
+  const current = state.detail?.task;
+  if (!current || !state.connected) return false;
+  trigger.disabled = true;
+  try {
+    await api('/tasks/' + current.id, { command, version: current.version, ...extras });
+    notice();
+    await refresh(true);
+    return true;
+  } catch (error) {
+    if (errorNode) errorNode.textContent = error.message;
+    else notice(error.message);
+    await refresh(true);
+    return false;
+  } finally { trigger.disabled = false; }
+}
+function openRework() {
+  byId('rework-error').textContent = '';
+  const form = byId('rework-form');
+  form.reset();
+  if (state.detail.runs[0].error?.includes('续接失败')) form.elements.fresh.checked = true;
+  byId('rework-dialog').showModal();
+  form.elements.feedback.focus();
+}
+function openPlan() {
+  const { task, plans } = state.detail;
+  state.planDraft = { id: task.id, version: task.version };
+  const form = byId('plan-form');
+  for (const key of ['questions','spec','tickets']) form.elements[key].value = plans[0]?.[key] ?? '';
+  byId('plan-error').textContent = '';
+  byId('plan-dialog').showModal();
+  form.elements.spec.focus();
+}
+function downloadText(name, content) {
+  const objectUrl = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+  const link = el('a');
+  link.href = objectUrl;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+}
+async function mutate(path, fields, trigger, errorNode, key) {
+  if (!state.connected) return false;
+  trigger.disabled = true;
+  try {
+    const result = await api(path, fields, key);
+    notice(result.reason || '');
+    await refresh(true);
+    return true;
+  } catch (error) {
+    if (errorNode) errorNode.textContent = error.message;
+    else notice(error.message);
+    await refresh(true);
+    return false;
+  } finally { trigger.disabled = false; }
+}
+
+function renderSchedules() {
+  const root = byId('schedule-list');
+  root.replaceChildren();
+  const schedules = state.schedules ?? [];
+  if (!schedules.length) root.append(el('p', '还没有计划。', 'empty'));
+  const names = { active: '已启用', paused: '已暂停', completed: '已结束' };
+  for (const plan of schedules) {
+    const group = el('section', undefined, 'project-entry');
+    group.append(el('h3', plan.title));
+    const rule = plan.rule.kind === 'cron' ? 'Cron ' + plan.rule.expression + ' · ' + plan.rule.timezone
+      : plan.rule.kind === 'interval' ? '每 ' + (plan.rule.everyMs / 60_000) + ' 分钟' : '执行一次';
+    group.append(el('p', [names[plan.state], plan.agent && agentVersion(plan.agent),
+      runtimeOptions().find(({id}) => id === plan.runtime_id)?.label ?? plan.runtime_id,
+      rule, plan.next_at ? '下次 ' + new Date(plan.next_at).toLocaleString() : null]
+      .filter(Boolean).join(' · '), 'field-note'));
+    if (plan.agent?.enabled === false) group.append(el('p', 'Agent 已停用，触发时会记录跳过。', 'field-note'));
+    if (plan.agent?.requireApproval) group.append(el('p', 'Agent 要求每次写入前审批。', 'field-note'));
+    const actions = el('div', undefined, 'actions');
+    const commands = state.overview.inspection ? [] : [['立即运行','run']];
+    if (!state.overview.inspection && plan.state === 'active') commands.push(['暂停','pause']);
+    if (!state.overview.inspection && plan.state === 'paused') commands.push(['恢复','resume']);
+    for (const [title, command] of commands) {
+      actions.append(button(title, async (event) => {
+        state.scheduleActions ??= new Map();
+        const intent = plan.id + ':' + command;
+        const key = state.scheduleActions.get(intent) ?? crypto.randomUUID();
+        state.scheduleActions.set(intent, key);
+        if (await mutate('/schedules/' + plan.id, { command }, event.currentTarget, null, key)) {
+          state.scheduleActions.delete(intent);
+        }
+      }, 'quiet'));
+    }
+    const current = plan.agent && state.overview.agents.find((agent) => agent.id === plan.agent.id);
+    const currentRuntime = current && runtimeOptions().find(({ id }) => id === current.runtimeId);
+    if (!state.overview.inspection && current?.enabled && current.version > plan.agent.version && currentRuntime?.available) {
+      group.append(el('p', ['可更新为 ' + agentVersion(current), currentRuntime.label,
+        current.requireApproval ? 'Agent 强制写入审批' : null].filter(Boolean).join(' · '), 'field-note'));
+      actions.append(button('更新到 v' + current.version, (event) => mutate('/schedules/' + plan.id,
+        { command: 'updateAgent', expectedVersion: plan.agent.version, version: current.version }, event.currentTarget), 'quiet'));
+    }
+    group.append(actions);
+    for (const fire of plan.history) {
+      const at = new Date(fire.due_at).toLocaleString();
+      if (fire.task_id) group.append(button(at + ' · ' + (labels[fire.task_state] ?? fire.task_state), () => selectTask(fire.task_id), 'row'));
+      else group.append(el('p', at + ' · 跳过：' + fire.reason, 'field-note'));
+    }
+    root.append(group);
+  }
+}
+function updateScheduleAgentOptions(keepSelection = true) {
+  const { projectId, agentChoice } = byId('schedule-form').elements;
+  const selected = keepSelection && agentChoice.value ? agentChoice.selectedOptions[0] : null;
+  agentChoice.replaceChildren(...projectAgentOptions(projectId.value));
+  if (selected) {
+    if (![...agentChoice.options].some((option) => option.value === selected.value)) agentChoice.add(selected);
+    agentChoice.value = selected.value;
+  }
+  agentChoice.hidden = byId('schedule-agent-label').hidden = agentChoice.options.length < 2;
+  renderScheduleAgentPolicy();
+}
+function renderScheduleAgentPolicy() {
+  const { agentChoice, runtimeId } = byId('schedule-form').elements;
+  const selected = state.overview.agents.find((agent) => agentOptionValue(agent) === agentChoice.value && agent.enabled);
+  const runtime = selected && runtimeOptions().find((runtime) => runtime.id === selected.runtimeId && runtime.available);
+  const usesAgent = Boolean(agentChoice.value);
+  runtimeId.disabled = runtimeId.hidden = byId('schedule-runtime-label').hidden = usesAgent;
+  const policy = byId('schedule-agent-policy');
+  policy.hidden = !usesAgent;
+  policy.textContent = selected && runtime
+    ? [runtime.label, '固定 ' + agentVersion(selected), selected.requireApproval ? '写入必须审批' : null].filter(Boolean).join(' · ')
+    : '所选 Agent 已更新或不可用，请重新选择。';
+}
+function scheduleFields() {
+  const form = byId('schedule-form');
+  for (const kind of ['once','interval','cron']) {
+    const group = byId('schedule-' + kind);
+    group.hidden = form.elements.kind.value !== kind;
+    for (const item of group.querySelectorAll('input')) item.disabled = group.hidden;
+  }
+}
+function renderTaskChoices() {
+  const form = byId('task-form');
+  const projectId = form.elements.projectId.value;
+  const available = new Set(runtimeOptions().filter((runtime) => runtime.available).map((runtime) => runtime.id));
+  const sessions = state.overview.sessions.filter((entry) => entry.project_id === projectId &&
+    available.has(entry.runtime_id) && entry.local_workspace !== false && entry.agent?.enabled !== false);
+  form.elements.sessionId.replaceChildren(new Option('新建会话', ''),
+    ...sessions.map((entry) => new Option(entry.title, entry.id)));
+  form.elements.agentChoice.replaceChildren(...projectAgentOptions(projectId));
+}
+function renderTaskPolicy() {
+  const { sessionId, agentChoice, runtimeId } = byId('task-form').elements;
+  const session = state.overview.sessions.find((item) => item.id === sessionId.value);
+  const selected = state.overview.agents.find((agent) => agentOptionValue(agent) === agentChoice.value);
+  const agent = session ? session.agent : selected;
+  agentChoice.disabled = Boolean(session);
+  agentChoice.hidden = byId('task-agent-field').hidden = Boolean(session) || agentChoice.options.length < 2;
+  runtimeId.disabled = Boolean(session || selected);
+  if (session || selected) runtimeId.value = session?.runtime_id ?? selected.runtimeId;
+  const policy = byId('task-agent-policy');
+  policy.hidden = !agent;
+  policy.textContent = agent ? agentVersion(agent) + (agent.requireApproval ? ' · 写入必须审批' : '') : '';
+}
+function parseTaskPaths(value) {
+  return [...new Set(value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
+}
+function syncTaskFiles() {
+  const paths = parseTaskPaths(byId('task-form').elements.paths.value);
+  const selected = new Set(paths.map((path) => path.toLowerCase()));
+  for (const item of byId('task-file-options').querySelectorAll('input[type=checkbox]')) {
+    item.checked = paths.includes(item.value);
+    item.disabled = !item.checked && (paths.length >= 12 || selected.has(item.value.toLowerCase()));
+  }
+  const page = state.taskFilePage?.page;
+  if (page) {
+    byId('task-file-status').textContent = '已选 ' + paths.length + ' / 12 项。' +
+      (page.entries.length ? '' : ' 本层没有可选文件。');
+  }
+}
+async function loadTaskFiles(directory = '', offset = 0, moveFocus = false) {
+  const form = byId('task-form');
+  const projectId = form.elements.projectId.value;
+  const request = { projectId };
+  state.taskFilePage = request;
+  const options = byId('task-file-options');
+  const navigation = byId('task-file-navigation');
+  const status = byId('task-file-status');
+  const up = directory.split('/').slice(0, -1).join('/');
+  options.replaceChildren();
+  navigation.replaceChildren();
+  if (directory) navigation.append(button('上一级', () => loadTaskFiles(up, 0, true), 'quiet'));
+  if (offset) navigation.append(button('上一页', () => loadTaskFiles(directory, Math.max(0, offset - 100), true), 'quiet'));
+  byId('task-file-path').textContent = directory || '仓库根目录';
+  status.textContent = '正在读取当前提交…';
+  try {
+    const params = new URLSearchParams({ directory, offset });
+    const page = await api('/projects/' + projectId + '/files?' + params);
+    if (state.taskFilePage !== request || !byId('task-dialog').open) return;
+    request.page = page;
+    if (page.nextOffset !== null) navigation.append(button('下一页', () => loadTaskFiles(directory, page.nextOffset, true), 'quiet'));
+    for (const entry of page.entries) {
+      if (entry.directory) {
+        options.append(button('打开 ' + entry.name, () => loadTaskFiles(entry.path, 0, true), 'quiet'));
+        continue;
+      }
+      const label = el('label', undefined, 'checkbox');
+      const checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = entry.path;
+      checkbox.addEventListener('change', () => {
+        const paths = parseTaskPaths(form.elements.paths.value).filter((path) => path !== entry.path);
+        if (checkbox.checked) {
+          paths.push(entry.path);
+          state.pickedTaskPaths.add(entry.path);
+        } else state.pickedTaskPaths.delete(entry.path);
+        form.elements.paths.value = paths.join('\n');
+        syncTaskFiles();
+      });
+      label.append(checkbox, document.createTextNode(entry.name));
+      options.append(label);
+    }
+    syncTaskFiles();
+  } catch (error) {
+    if (state.taskFilePage === request) status.textContent = error.message;
+  }
+  if (moveFocus && state.taskFilePage === request && byId('task-file-picker').open) {
+    (options.querySelector('button,input:not(:disabled)') ?? navigation.querySelector('button') ??
+      byId('task-file-picker').querySelector('summary')).focus();
+  }
+}
+byId('team-nav').addEventListener('click', () => show('teams'));
+byId('team-create').addEventListener('click', () => openTeam());
+byId('team-run-create').addEventListener('click', () => openTeamRun());
+byId('team-form').elements.projectId.addEventListener('change', (event) => {
+  teamMemberOptions(event.currentTarget.value);
+  teamLeaderOptions(event.currentTarget.value);
+});
+byId('team-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const current = state.teamEdit;
+  const error = byId('team-error');
+  error.textContent = '';
+  const picks = (role) => [...form.elements[role].selectedOptions].map((option) => option.value);
+  const members = { product: picks('product'), developer: picks('developer'), reviewer: picks('reviewer') };
+  if (!members.product.length || !members.developer.length || !members.reviewer.length) {
+    error.textContent = '请先为项目创建并选择产品、开发、审查 Agent。';
+    return;
+  }
+  const input = { name: form.elements.name.value, maxReviewRounds: Number(form.elements.maxReviewRounds.value),
+    autoRework: form.elements.autoRework.checked, requirePlanConfirmation: form.elements.requirePlanConfirmation.checked,
+    leaderAgentId: form.elements.leaderAgentId.value || null, enabled: form.elements.enabled.checked, members };
+  if (current) input.version = current.version;
+  else input.projectId = form.elements.projectId.value;
+  const path = current ? '/teams/' + current.id : '/teams';
+  if (await mutate(path, input, form.querySelector('[type=submit]'), error)) {
+    byId('team-dialog').close();
+    byId('team-status').textContent = '团队已保存。';
+  }
+});
+byId('team-run-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  const input = { title: values.title, description: values.description, paths: parseTaskPaths(values.paths),
+    acceptance: values.acceptance, requireApproval: Boolean(values.requireApproval) };
+  const fingerprint = JSON.stringify([values.teamId, input]);
+  if (state.teamRunSubmission?.fingerprint !== fingerprint) {
+    state.teamRunSubmission = { fingerprint, key: crypto.randomUUID() };
+  }
+  const submit = form.querySelector('[type=submit]');
+  const error = byId('team-run-error');
+  error.textContent = '';
+  submit.disabled = true;
+  try {
+    const result = await api('/teams/' + values.teamId + '/runs', input, state.teamRunSubmission.key);
+    state.teamRunSubmission = null;
+    byId('team-run-dialog').close();
+    await refresh(true);
+    await selectTask(result.rootTaskId);
+  } catch (failure) {
+    error.textContent = failure.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+byId('work-nav').addEventListener('click', () => show('work'));
+byId('decision-nav').addEventListener('click', () => show('decisions'));
+for (const key of ['project','kind']) byId('decision-' + key).addEventListener('change', () => {
+  state.decisionOffset = 0;
+  state.decisionPrevious = [];
+  loadDecisionPage();
+});
+byId('project-nav').addEventListener('click', () => show('projects'));
+byId('session-nav').addEventListener('click', () => show('sessions'));
+byId('settings-nav').addEventListener('click', () => show('settings'));
+byId('agent-create').addEventListener('click', () => openAgent());
+byId('agent-migrate').addEventListener('click', () => openAgent(undefined, true));
+byId('agent-legacy-bot').addEventListener('change', (event) => void previewLegacyBot(event.currentTarget.value));
+byId('agent-form').elements.role.addEventListener('change', renderAgentPolicy);
+byId('agent-form').elements.projectId.addEventListener('change', (event) => {
+  void loadAgentSkills(event.currentTarget.value);
+  renderLegacyBotNote();
+});
+byId('agent-skill-choice').addEventListener('change', () => {
+  resetSkillPreview();
+  byId('agent-skill-status').textContent = '';
+});
+byId('agent-skill-preview').addEventListener('click', previewAgentSkill);
+byId('agent-skill-refresh').addEventListener('click', () => {
+  const { projectId, selected } = state.agentSkills;
+  void loadAgentSkills(projectId, selected);
+});
+byId('agent-skill-attach').addEventListener('click', () => {
+  const { selected, preview } = state.agentSkills;
+  if (!preview) return;
+  const index = selected.findIndex((skill) => skill.name === preview.name);
+  if (index < 0 && selected.length >= 6) {
+    byId('agent-skill-status').textContent = '每个 Agent 最多选择 6 个 Skill。';
+    return;
+  }
+  selected[index < 0 ? selected.length : index] = preview;
+  renderBoundSkills();
+  resetSkillPreview();
+  byId('agent-skill-status').textContent = '已选择 ' + skillLabel(preview);
+  byId('agent-skill-choice').focus();
+});
+byId('agent-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const current = state.agentEdit;
+  const migration = state.agentMigration;
+  const error = byId('agent-error');
+  error.textContent = '';
+  if (migration && !migration.bot) {
+    error.textContent = '请先选择并读取已导入的旧 Bot。';
+    return;
+  }
+  const input = { ...Object.fromEntries(new FormData(form)),
+    requireApproval: !form.elements.requireApproval.disabled && form.elements.requireApproval.checked,
+    enabled: form.elements.enabled.checked, version: current?.version, skills: state.agentSkills.selected,
+    legacyRecordId: migration?.bot.recordId };
+  const path = current ? '/agents/' + current.id : migration ? '/agents/legacy-bots' : '/agents';
+  if (await mutate(path, input, form.querySelector('[type=submit]'), error)) {
+    byId('agent-dialog').close();
+    const target = current && byId('agent-list').querySelector('[data-agent-id="' + CSS.escape(current.id) + '"]');
+    (target || byId(migration ? 'agent-migrate' : 'agent-create')).focus();
+    byId('agent-status').textContent = 'Agent 已保存。';
+  }
+});
+byId('feishu-create').addEventListener('click', () => editFeishu());
+byId('feishu-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const current = state.feishuEdit;
+  const values = Object.fromEntries(new FormData(form));
+  const input = { ...values, botOpenId: values.botOpenId?.trim() || undefined,
+    enabled: form.elements.enabled.checked, version: current?.version };
+  const error = byId('feishu-error');
+  error.textContent = '';
+  const path = '/channels/feishu' + (current ? '/' + current.id : '');
+  if (await mutate(path, input, form.querySelector('[type=submit]'), error)) {
+    byId('feishu-dialog').close();
+    const edit = current && byId('channel-list').querySelector('[data-feishu-action="' + CSS.escape(current.id + ':edit') + '"]');
+    (edit || byId('feishu-create')).focus();
+    byId('feishu-status').textContent = '飞书实例已保存。';
+  }
+});
+byId('topic-create').addEventListener('click', () => openTopic());
+byId('backup-create').addEventListener('click', () => backupOperation());
+byId('topic-form').elements.notify.addEventListener('change', topicNotificationFields);
+byId('topic-candidate').addEventListener('change', (event) => {
+  const choice = state.topicEdit.candidates.find((item) => item.id === event.currentTarget.value);
+  if (!choice) return;
+  const { channel, chatId, threadId } = byId('topic-form').elements;
+  channel.value = choice.botId;
+  chatId.value = choice.chatId;
+  threadId.value = choice.threadId;
+});
+byId('topic-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
+  const { current } = state.topicEdit;
+  const { candidate, notify, anchorMessageId, ...data } = fields;
+  const input = { ...data, notify: Boolean(notify), anchorMessageId: anchorMessageId || undefined,
+    legacyRecordId: current?.legacy_record_id ?? (candidate || undefined), expectedRevision: current ? current.revision : null };
+  const error = byId('topic-error');
+  error.textContent = '';
+  if (await mutate('/topics', input, form.querySelector('[type=submit]'), error)) {
+    byId('topic-dialog').close();
+    if (!byId('topic-create').disabled) byId('topic-create').focus();
+    byId('topic-status').textContent = '绑定已保存。';
+  }
+});
+byId('session-project').addEventListener('change', renderSessions);
+byId('schedule-nav').addEventListener('click', () => show('schedules'));
+byId('schedule-project').addEventListener('change', () => updateScheduleAgentOptions(false));
+byId('schedule-agent').addEventListener('change', renderScheduleAgentPolicy);
+byId('schedule-kind').addEventListener('change', scheduleFields);
+byId('task-project').addEventListener('change', () => {
+  const paths = byId('task-form').elements.paths;
+  if (state.pickedTaskPaths.size) {
+    paths.value = parseTaskPaths(paths.value).filter((path) => !state.pickedTaskPaths.has(path)).join('\n');
+    state.pickedTaskPaths.clear();
+  }
+  renderTaskChoices();
+  renderTaskPolicy();
+  state.taskFilePage = undefined;
+  if (byId('task-file-picker').open) void loadTaskFiles();
+});
+byId('task-file-picker').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open && !state.taskFilePage) void loadTaskFiles();
+});
+byId('task-form').elements.paths.addEventListener('input', syncTaskFiles);
+byId('task-session').addEventListener('change', renderTaskPolicy);
+byId('task-agent').addEventListener('change', renderTaskPolicy);
+function openTaskForm(session) {
+  const projects = taskProjects();
+  if (!projects.length || !state.overview.runtime.available) return;
+  const form = byId('task-form');
+  form.reset();
+  state.pickedTaskPaths = new Set();
+  state.taskFilePage = undefined;
+  byId('task-file-picker').open = false;
+  form.elements.projectId.replaceChildren(...projects.map((project) => new Option(project.name, project.id)));
+  form.elements.runtimeId.replaceChildren(...runtimeOptions()
+    .filter((runtime) => runtime.available).map((runtime) => new Option(runtime.label, runtime.id)));
+  if (session) form.elements.projectId.value = session.project_id;
+  if (!session && !state.overview.tasks.length) form.elements.requireApproval.checked = true;
+  renderTaskChoices();
+  if (session) form.elements.sessionId.value = session.id;
+  renderTaskPolicy();
+  state.submission = null;
+  byId('task-error').textContent = '';
+  byId('task-dialog').showModal();
+  form.elements.title.focus();
+}
+byId('new-task').addEventListener('click', () => openTaskForm());
+byId('first-run-action').addEventListener('click', () => {
+  const [, , step] = firstRunStep();
+  if (step === 'task') openTaskForm();
+  else if (step === 'runtime') {
+    show('settings');
+    byId('main').focus();
+  } else {
+    show('projects');
+    (step === 'project' ? byId('project-form').elements.path : byId('main')).focus();
+  }
+});
+byId('login-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void login(event.currentTarget.elements.token.value.trim());
+});
+byId('task-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const { agentChoice, ...data } = Object.fromEntries(new FormData(form));
+  const input = { ...data, paths: parseTaskPaths(data.paths),
+    agent: selectedAgentRef(agentChoice),
+    sessionId: data.sessionId || undefined, requirePlan: data.requirePlan ? true : undefined,
+    requireApproval: data.requireApproval ? true : undefined };
+  const serialized = JSON.stringify(input);
+  if (state.submission?.serialized !== serialized) state.submission = { serialized, key: crypto.randomUUID() };
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = true;
+  try {
+    const { id } = await api('/tasks', input, state.submission.key);
+    notice();
+    byId('task-dialog').close();
+    await refresh(true);
+    await selectTask(id);
+  } catch (error) { byId('task-error').textContent = error.message; }
+  finally { submit.disabled = false; }
+});
+byId('project-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  const firstProject = !taskProjects().length && !state.overview.tasks.length;
+  const errorNode = byId('project-error');
+  errorNode.textContent = '';
+  submit.disabled = true;
+  try {
+    await api('/projects', Object.fromEntries(new FormData(form)));
+    form.reset();
+    await refresh(true);
+    if (firstProject && state.view === 'projects' && state.connected) {
+      show('work');
+      byId('first-run-action').focus();
+    }
+    notice('项目已注册。');
+  } catch (error) {
+    errorNode.textContent = error.message;
+    form.elements.path.focus();
+  } finally { submit.disabled = !state.overview.roots.length; }
+});
+byId('project-edit-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const { id, version } = state.projectEdit;
+  if (await mutate('/projects/' + id, { name: form.elements.name.value, version },
+    form.querySelector('[type=submit]'), byId('project-edit-error'))) {
+    byId('project-dialog').close();
+    byId('project-list').querySelector('[data-project-id="' + CSS.escape(id) + '"]')?.focus();
+    notice('项目已重命名。');
+  }
+});
+byId('rework-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const ok = await runAction('rework', { feedback: form.elements.feedback.value, fresh: form.elements.fresh.checked },
+    form.querySelector('[type=submit]'), byId('rework-error'));
+  if (ok) byId('rework-dialog').close();
+});
+byId('plan-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const { id, version } = state.planDraft;
+  if (await mutate('/tasks/' + id + '/plan', { command: 'save', version, ...Object.fromEntries(new FormData(form)) },
+    form.querySelector('[type=submit]'), byId('plan-error'))) byId('plan-dialog').close();
+});
+byId('schedule-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const error = byId('schedule-error');
+  error.textContent = '';
+  const values = Object.fromEntries(new FormData(form));
+  let rule;
+  if (values.kind === 'once') {
+    const time = new Date(values.runAt);
+    if (!Number.isFinite(time.getTime())) { error.textContent = '请选择有效的执行时间'; return; }
+    rule = { kind: 'once', runAt: time.toISOString() };
+  } else if (values.kind === 'interval') rule = { kind: 'interval', everyMs: Number(values.minutes) * 60_000 };
+  else rule = { kind: 'cron', expression: values.expression, timezone: values.timezone };
+  const input = { rule, task: { projectId: values.projectId, title: values.title, description: values.description, runtimeId: values.runtimeId || undefined,
+    agent: selectedAgentRef(values.agentChoice),
+    paths: values.paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean), requireApproval: Boolean(values.requireApproval) } };
+  const fingerprint = JSON.stringify(input);
+  if (state.scheduleSubmission?.fingerprint !== fingerprint) state.scheduleSubmission = { fingerprint, key: crypto.randomUUID() };
+  if (await mutate('/schedules', input, form.querySelector('[type=submit]'), error, state.scheduleSubmission.key)) {
+    form.reset();
+    state.scheduleSubmission = null;
+    updateScheduleAgentOptions(false);
+    scheduleFields();
+  }
+});
+for (const close of document.querySelectorAll('[data-close]')) {
+  close.addEventListener('click', () => byId(close.dataset.close).close());
+}
+renderDetail();
+const access = new URLSearchParams(location.hash.slice(1)).get('access');
+if (access) history.replaceState(null, '', location.pathname);
+void (access ? login(access) : refresh());
+// Events drive live updates; polling reconciles changes without business events.
+// Keep reconnect attempts frequent, but avoid full snapshots on every idle tick.
+let lastReconcile = Date.now();
+setInterval(() => {
+  const interval = document.hidden ? 60_000
+    : stream?.readyState === WebSocket.OPEN && state.connected ? 30_000 : 3_200;
+  if (Date.now() - lastReconcile < interval) return;
+  lastReconcile = Date.now();
+  void refresh();
+}, 1600);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    lastReconcile = Date.now();
+    void refresh(true);
+  }
+});

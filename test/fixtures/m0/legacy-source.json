@@ -1,0 +1,137 @@
+{
+  "config/bots.json": {
+    "teamLeader": "demo-dev",
+    "defaultProductDeliveryMode": "local",
+    "bots": [
+      {
+        "id": "demo-dev",
+        "appIdEnv": "DEMO_APP_ID",
+        "appSecretEnv": "DEMO_APP_SECRET",
+        "defaultCli": "codex",
+        "workspace": "/synthetic/project-a",
+        "role": "开发",
+        "skills": [
+          "test-skill"
+        ]
+      },
+      {
+        "id": "demo-review",
+        "appIdEnv": "DEMO_REVIEW_ID",
+        "appSecretEnv": "DEMO_REVIEW_SECRET",
+        "defaultCli": "claude",
+        "role": "审查",
+        "enabled": false
+      }
+    ]
+  },
+  "data/sessions.json": [
+    {
+      "id": "old-session-a",
+      "threadId": "synthetic-thread",
+      "cliSessionId": "synthetic-native-id",
+      "status": "idle",
+      "botId": "demo-dev",
+      "chatId": "synthetic-chat",
+      "cliId": "codex",
+      "workspaceDir": "/synthetic/project-a",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "old-session-b",
+      "threadId": "synthetic-thread-b",
+      "status": "active",
+      "botId": "demo-dev",
+      "chatId": "synthetic-chat",
+      "cliId": "codex",
+      "workspaceDir": "/synthetic/project-a",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "older-session",
+      "threadId": "synthetic-thread-legacy",
+      "chatId": "synthetic-chat",
+      "cliId": "claude",
+      "status": "closed",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "data/product-spec-flows.json": [
+    {
+      "token": "SYNTHETIC_SPEC_TOKEN_MUST_NOT_MIGRATE",
+      "status": "approved",
+      "approvedAt": "2026-01-01T00:00:00.000Z",
+      "taskId": "old-task-a",
+      "botId": "demo-dev",
+      "sessionId": "old-session-a",
+      "ownerOpenId": "synthetic-user",
+      "request": {
+        "title": "样本方案",
+        "summary": "匿名迁移数据",
+        "deliveryMode": "local",
+        "specPath": "spec.md",
+        "ticketsPath": "tickets.md"
+      },
+      "collaboration": {
+        "taskId": "old-task-a",
+        "fromBotId": "demo-dev",
+        "reportToBotId": "demo-dev",
+        "round": 1,
+        "maxRounds": 2
+      }
+    }
+  ],
+  "data/approval-flows.json": [
+    {
+      "token": "SYNTHETIC_APPROVAL_TOKEN_MUST_NOT_MIGRATE",
+      "status": "pending",
+      "expiresAt": "2026-01-01T00:00:00.000Z",
+      "originalMessageId": "synthetic-message",
+      "replyInThread": true,
+      "taskId": "old-task-a",
+      "botId": "demo-dev",
+      "sessionId": "old-session-a",
+      "ownerOpenId": "synthetic-user",
+      "request": {
+        "operation": "样本操作",
+        "detail": "隔离测试中的占位值",
+        "impact": "无",
+        "rollback": "无"
+      }
+    }
+  ],
+  "data/schedules.json": [
+    {
+      "id": "old-schedule",
+      "creatorOpenId": "synthetic-user",
+      "chatId": "synthetic-chat",
+      "targetBotId": "demo-dev",
+      "prompt": "执行样本",
+      "rule": {
+        "kind": "cron",
+        "expression": "0 9 * * 1-5",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "active",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "data/schedule-runs.json": [
+    {
+      "id": "old-run",
+      "scheduleId": "old-schedule",
+      "scheduledFor": "2026-01-01T00:00:00.000Z",
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "status": "running"
+    }
+  ],
+  "data/bot-identities.json": {
+    "demo-dev": {
+      "openId": "synthetic-bot",
+      "name": "样本开发 Bot"
+    }
+  }
+}

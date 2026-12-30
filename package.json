@@ -1,0 +1,47 @@
+{
+  "name": "agent-os",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "pnpm start",
+    "start": "tsx watch --include .env --include \"config/*.json\" src/index.ts",
+    "start:once": "tsx src/index.ts",
+    "build": "tsc",
+    "test": "tsx --test test/*.test.ts",
+    "start:v2": "tsx src/v2/start.ts",
+    "agentos:v2": "tsx src/v2/cli.ts",
+    "storage:v2": "tsx src/storage-cli.ts",
+    "probe:cli": "tsx src/probe-cli.ts",
+    "probe:tool": "tsx src/probe-app-tool.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.25.0",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "type": "module",
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.73.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "croner": "^10.0.1",
+    "dotenv": "^17.4.2",
+    "ws": "8.21.3",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.13",
+    "typescript": "^7.0.2"
+  }
+}

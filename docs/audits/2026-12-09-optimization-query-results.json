@@ -1,0 +1,45 @@
+{
+  "node": "v22.23.4",
+  "fixture": {
+    "tasks": 100000,
+    "events": 100000,
+    "sessions": 1000
+  },
+  "before": {
+    "sessionFirstTask": {
+      "medianMs": 2.084124999999972,
+      "rows": 1,
+      "plan": [
+        "SCAN tasks",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ]
+    },
+    "taskEvents": {
+      "medianMs": 2.2067499999999427,
+      "rows": 100,
+      "plan": [
+        "SCAN events"
+      ]
+    }
+  },
+  "after": {
+    "sessionFirstTask": {
+      "medianMs": 0.0006659999999101274,
+      "rows": 1,
+      "plan": [
+        "SEARCH tasks USING INDEX tasks_by_session_created (session_id=?)"
+      ]
+    },
+    "taskEvents": {
+      "medianMs": 0.05837500000006912,
+      "rows": 100,
+      "plan": [
+        "SEARCH events USING INDEX events_by_task (task_id=?)"
+      ]
+    }
+  },
+  "speedup": {
+    "sessionFirstTask": 3129.3168172390565,
+    "taskEvents": 37.80299785862663
+  }
+}
