@@ -16,6 +16,8 @@ export interface TaskInput {
   agent?: AgentRef;
   requirePlan?: boolean;
   requireApproval?: boolean;
+  /** Tasks that must be accepted before this task is queued. */
+  dependsOn?: string[];
 }
 
 export type ScheduleTemplate = Omit<TaskInput, 'sessionId' | 'requirePlan'>;

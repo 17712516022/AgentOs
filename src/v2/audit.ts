@@ -2,7 +2,7 @@ import type { StorageDatabase } from '../storage/database.js';
 
 export type DenialReason = 'invalid_host' | 'untrusted_origin' | 'owner_auth_required' | 'invalid_access_code' |
   'legacy_auth_required' | 'project_scope' | 'file_scope' | 'session_scope' |
-  'approval_scope' | 'topic_scope' | 'agent_scope' | 'skill_scope' | 'channel_scope';
+  'approval_scope' | 'topic_scope' | 'agent_scope' | 'skill_scope' | 'channel_scope' | 'dependency_scope';
 
 type ActorSource = 'http' | 'websocket' | 'feishu' | 'runtime';
 export type AuditOperation = 'workbench' | 'login' | 'projects' | 'tasks' | 'approvals' |

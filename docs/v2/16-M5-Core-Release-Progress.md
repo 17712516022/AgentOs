@@ -1,6 +1,6 @@
 # M5 Core 发布准备进度
 
-当前处于发布准备阶段。86 项自动化测试通过（2026-12-30 在 Windows 11 25H2 上复跑，含 Windows 适配测试）。
+当前处于发布准备阶段。89 项自动化测试通过（2026-12-30 在 Windows 11 25H2 上复跑，含 Windows 适配与任务依赖测试）。
 
 | 范围 | 已验证 |
 |---|---|
@@ -22,7 +22,7 @@
 | 五并发延迟 | 两轮本机测试覆盖五个同时运行的任务和暂停读取的订阅者。工作台状态的 P95 均低于 1 秒。见 [并发验收报告](17-M5-Concurrency-Acceptance.md)。 |
 | 事件积压与恢复 | 100,000 条历史事件下，暂停读取的订阅者触及发送缓冲上限后被断开。已验证浏览器离线期间结果继续提交、过期游标重取快照，以及随后继续接收任务状态。见 [断线恢复验收](17-M5-Concurrency-Acceptance.md#发送积压和断线恢复)。 |
 | 浏览器 | 隔离 Chrome 验证仅用键盘提交任务、展开差异和接受成果，也验证了键盘重命名、提交后恢复焦点、续接预填、查看设置、选择计划执行器、绑定和解除话题，以及创建和校验恢复快照。390px 宽度无横向溢出，验证过程中无未捕获的脚本异常。 |
-| Windows | Windows 11 25H2、Node.js 24.22.3、Git for Windows 2.55 上 86 项自动化测试通过；编译后的工作台实际启动，隐藏启动器与停止流程、登录、首页与概览接口验证通过。真实 Claude Code / Codex CLI 与飞书群未在本机验证。见 [Windows 运行说明](18-Windows-Support.md)。 |
+| Windows | Windows 11 25H2、Node.js 24.22.3、Git for Windows 2.55 上 89 项自动化测试通过；编译后的工作台实际启动，隐藏启动器与停止流程、登录、首页与概览接口验证通过。真实 Claude Code / Codex CLI 与飞书群未在本机验证。见 [Windows 运行说明](18-Windows-Support.md)。 |
 
 ## 首次使用
 
@@ -127,6 +127,14 @@ Windows 上使用 `pnpm start:v2 --allow D:\repos`，默认数据目录为 `%LOC
 迁移预览显示旧团队负责人、`reviewBy` 与协作轮数上限。一个使用迁移后开发 Agent 的任务产出成果时，工作台会优先推荐旧 `reviewBy` 对应的审查 Agent。推荐要求两个 Bot 来自同一导入源，审查 Agent 已映射到该项目、已启用且执行器可用。所有者可改选，并通过「发给审查」确认派发。
 
 审查关系跨项目隔离。自动化测试验证只为同一项目给出映射、等待所有者派发后才启动审查，并按所选 Run 回传意见。隔离 Chrome 使用测试执行器验证了推荐、确认派发及审查 Agent 停用后的提示。
+
+## 任务依赖
+
+新建任务可在 Web 表单、`POST /api/v1/tasks` 或 `agentos:v2 run --depends-on` 中指定前置任务（最多 12 个，同项目、不能是只读子任务）。依赖未满足时任务处于 `blocked`、不创建 Run；前置任务全部验收完成后自动入队。等待任务可在工作台取消，取消后不会启动执行。带方案的任务在方案确认后仍会等待依赖。
+
+SQLite schema 15 增加 `m2_task_dependencies`，复合外键保证同项目；依赖在创建时固定，天然无环，重复 ID 去重。事件 `task.dependency_blocked`、`task.dependencies_ready`、`task.cancelled` 已加入事件流与工作台时间线。详情接口返回 `dependencies`、`dependencyBlocked` 与 `capabilities.cancel`；任务列表返回 `dependency_blocked`、`child_task`。
+
+自动化测试见 [任务依赖](19-Task-Dependencies.md)：覆盖等待/自动入队/验收、等待中取消、依赖校验与幂等、带方案任务的依赖确认。全量测试 89 项通过，`pnpm build` 通过。新增 Web 表单与详情交互未做浏览器端到端复跑。
 
 ## 剩余验收
 

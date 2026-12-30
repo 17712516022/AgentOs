@@ -9,6 +9,7 @@ const help = `pnpm --silent agentos:v2 [--port 8765] [--token-file FILE] COMMAND
   project list | project add PATH [--name NAME]
   run --project ID --title TITLE --prompt TEXT --file PATH [--file PATH]
       [--runtime claude|codex] [--session ID] [--acceptance TEXT] [--plan] [--approval]
+      [--depends-on TASK_ID]
   task list | task show ID | task accept ID | task stop ID
   task rework ID --prompt TEXT [--fresh]
   approval list | approval approve ID DIGEST | approval reject ID DIGEST
@@ -32,6 +33,7 @@ async function main() {
       plan: { type: 'boolean' }, approval: { type: 'boolean' }, fresh: { type: 'boolean' },
       channel: { type: 'string' }, chat: { type: 'string' }, thread: { type: 'string' }, actor: { type: 'string' },
       task: { type: 'string' }, anchor: { type: 'string' }, notify: { type: 'boolean' }, 'legacy-record': { type: 'string' },
+      'depends-on': { type: 'string', multiple: true },
     },
   });
   if (values.help || !positionals.length) { console.log(help); return; }
@@ -72,7 +74,8 @@ async function main() {
       if (!values.file?.length) throw new Error('至少需要一个 --file');
       return print(await api('/tasks', { projectId: required(values.project, '--project'), title: required(values.title, '--title'),
         description: required(values.prompt, '--prompt'), paths: values.file, acceptance: values.acceptance,
-        sessionId: values.session, runtimeId: values.runtime, requirePlan: values.plan, requireApproval: values.approval }, key));
+        sessionId: values.session, runtimeId: values.runtime, requirePlan: values.plan, requireApproval: values.approval,
+        ...(values['depends-on']?.length ? { dependsOn: values['depends-on'] } : {}) }, key));
     case 'task': {
       if (operation === 'list') return print((await api('/overview')).tasks);
       const path = '/tasks/' + resource(id);

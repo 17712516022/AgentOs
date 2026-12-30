@@ -18,7 +18,9 @@ const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating
   'approval.consumed': '写入已应用', 'team.plan_ready': '方案待确认', 'team.review_passed': '审查通过',
   'team.rework_requested': '自动返工', 'team.blocked': '需要处理', 'team.completed': '团队任务完成',
   'team.paused': '团队已暂停', 'team.resumed': '团队已继续', 'team.stopped': '团队已停止',
-  'team.retried': '团队继续返工', 'team.plan_confirmed': '方案已自动确认' };
+  'team.retried': '团队继续返工', 'team.plan_confirmed': '方案已自动确认',
+  'task.dependency_blocked': '等待前置任务', 'task.dependencies_ready': '前置任务完成，开始排队',
+  'task.cancelled': '任务已取消' };
 
 function el(tag, text, className) {
   const element = document.createElement(tag);
@@ -57,6 +59,10 @@ function notice(text = '') {
 function badge(key, stopping) {
   return el('span', stopping ? '正在停止' : labels[key] ?? key, 'state ' + key);
 }
+function taskBadge(task, stopping) {
+  if (task.dependency_blocked && task.state === 'blocked') return el('span', '等待前置任务', 'state blocked');
+  return badge(task.state, stopping);
+}
 function show(view) {
   state.view = view;
   const views = [
@@ -83,6 +89,7 @@ function show(view) {
   if (['schedules', 'settings', 'decisions', 'teams'].includes(view)) void refresh();
 }
 function actionHint(task) {
+  if (task.dependency_blocked) return '等待前置任务完成';
   if (task.state === 'review_required') return '待检查实际改动和未验证项';
   if (task.state === 'blocked' || task.state === 'failed') return task.error ?? '检查执行详情后决定是否返工';
   if (task.state === 'queued') return task.agent_paused ? '等待重新启用 Agent' : '等待可用执行位或同一会话释放';
@@ -96,13 +103,15 @@ function renderQueue() {
   root.replaceChildren();
   const tasks = state.overview?.tasks ?? [];
   const groups = [
-    ['待我处理', ['review_required', 'blocked', 'failed', 'draft', 'waiting_approval'], '暂无需要处理的任务。'],
-    ['正在推进', ['running', 'queued'], '暂无排队或运行中的任务。'],
-    ['历史', ['completed', 'cancelled'], '验收或停止的任务会出现在这里。'],
+    ['待我处理', (task) => ['review_required', 'blocked', 'failed', 'draft', 'waiting_approval'].includes(task.state) &&
+      !task.dependency_blocked, '暂无需要处理的任务。'],
+    ['正在推进', (task) => ['running', 'queued'].includes(task.state), '暂无排队或运行中的任务。'],
+    ['等待前置任务', (task) => Boolean(task.dependency_blocked), '暂无等待前置任务的任务。'],
+    ['历史', (task) => ['completed', 'cancelled'].includes(task.state), '验收或停止的任务会出现在这里。'],
   ];
-  for (const [title, statuses, empty] of groups) {
+  for (const [title, matches, empty] of groups) {
     const section = el('section', undefined, 'queue-section');
-    const matching = tasks.filter((task) => statuses.includes(task.state));
+    const matching = tasks.filter(matches);
     const header = el('div', undefined, 'section-head');
     header.append(el('h2', title), el('span', matching.length, 'count'));
     section.append(header);
@@ -112,7 +121,7 @@ function renderQueue() {
       row.dataset.taskId = task.id;
       if (state.id === task.id) row.setAttribute('aria-current', 'true');
       const stopping = task.run_state === 'running' && Boolean(task.stop_requested);
-      row.append(el('strong', task.title), badge(task.state, stopping),
+      row.append(el('strong', task.title), taskBadge(task, stopping),
         el('span', [task.project_name, actionHint(task)].filter(Boolean).join(' · '), 'row-meta'));
       section.append(row);
     }
@@ -1077,14 +1086,15 @@ function renderDetail() {
     return;
   }
   const { task, capabilities, agent, project, session, runs, acceptance, paths, plans, approval, approvals, reviews, parent, planJobs,
-    legacyReviewer, team } = state.detail;
+    legacyReviewer, team, dependencies, dependencyBlocked } = state.detail;
   const canAccept = capabilities ? Boolean(capabilities.accept) : task.state === 'review_required';
   const run = runs[0];
   const writable = !state.overview?.inspection;
   const stopping = run?.state === 'running' && Boolean(run.stop_requested);
   root.append(el('h2', task.title));
   const title = el('div', undefined, 'status-line');
-  title.append(badge(task.state, stopping), el('span', project.name, 'field-note'));
+  title.append(dependencyBlocked ? el('span', '等待前置任务', 'state blocked') : badge(task.state, stopping),
+    el('span', project.name, 'field-note'));
   if (agent) title.append(el('span', [agentVersion(agent), roleLabels[agent.role]].filter(Boolean).join(' · '), 'field-note'));
   root.append(title, el('p', run?.attempt_no > 1 ? run.instruction : task.description));
   if (team) root.append(el('p', ['团队：' + team.teamName, '阶段：' + (stageLabels[team.stage] ?? team.stage),
@@ -1092,13 +1102,27 @@ function renderDetail() {
     '审查 ' + team.reviewRounds + '/' + team.maxReviewRounds].filter(Boolean).join(' · '), 'field-note'));
   if (task.state === 'queued' && agent?.enabled === false) root.append(el('p', '等待重新启用 Agent。', 'field-note'));
   if (run?.error) root.append(el('p', run.error, 'notice'));
+  if (dependencies?.length) {
+    const section = el('section');
+    section.append(el('h3', '前置任务'));
+    for (const dependency of dependencies) {
+      section.append(button(dependency.title + ' · ' + (labels[dependency.state] ?? dependency.state),
+        () => selectTask(dependency.id), 'quiet'));
+    }
+    if (dependencyBlocked) {
+      section.append(el('p', '等待前置任务全部验收完成后自动入队；也可以取消这个等待中的任务。', 'field-note'));
+    }
+    root.append(section);
+  }
   if (writable && canAccept) root.append(el('p', '核对差异和检查记录后，可接受成果或退回。', 'field-note'));
   if (writable && task.state === 'review_required' && !canAccept) root.append(el('p', '团队审查尚未结束，进入待验收阶段后才可验收。', 'field-note'));
   const actions = el('div', undefined, 'actions');
   if (writable && canAccept) {
     actions.append(button('接受成果', (event) => runAction('accept', {}, event.currentTarget), 'primary'),
       button('退回并继续', openRework));
-  } else if (writable && ['blocked', 'failed', 'cancelled'].includes(task.state)) {
+  } else if (writable && capabilities?.cancel) {
+    actions.append(button('取消等待', (event) => runAction('stop', {}, event.currentTarget)));
+  } else if (writable && ['blocked', 'failed', 'cancelled'].includes(task.state) && capabilities?.rework !== false) {
     actions.append(button('检查后重试', openRework));
   } else if (writable && ['running', 'queued'].includes(task.state)) {
     const stop = button(stopping ? '正在停止…' : '停止执行', (event) => runAction('stop', {}, event.currentTarget));
@@ -1555,6 +1579,10 @@ function renderTaskChoices() {
   form.elements.sessionId.replaceChildren(new Option('新建会话', ''),
     ...sessions.map((entry) => new Option(entry.title, entry.id)));
   form.elements.agentChoice.replaceChildren(...projectAgentOptions(projectId));
+  const candidates = state.overview.tasks.filter((task) => task.project_id === projectId &&
+    !task.child_task && task.state !== 'completed');
+  form.elements.dependsOn.replaceChildren(...candidates.map((task) =>
+    new Option(task.title + ' · ' + (labels[task.state] ?? task.state), task.id)));
 }
 function renderTaskPolicy() {
   const { sessionId, agentChoice, runtimeId } = byId('task-form').elements;
@@ -1863,8 +1891,12 @@ byId('login-form').addEventListener('submit', (event) => {
 byId('task-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  const { agentChoice, ...data } = Object.fromEntries(new FormData(form));
+  const formData = new FormData(form);
+  const { agentChoice, ...data } = Object.fromEntries(formData);
+  const dependsOn = formData.getAll('dependsOn').map(String).filter(Boolean);
+  delete data.dependsOn;
   const input = { ...data, paths: parseTaskPaths(data.paths),
+    ...(dependsOn.length ? { dependsOn } : {}),
     agent: selectedAgentRef(agentChoice),
     sessionId: data.sessionId || undefined, requirePlan: data.requirePlan ? true : undefined,
     requireApproval: data.requireApproval ? true : undefined };

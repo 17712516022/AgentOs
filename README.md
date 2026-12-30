@@ -57,6 +57,8 @@ v2 飞书入口还支持 `/status` 查看当前阶段、`/accept` 验收成果�
 
 新建任务没有显式指定执行器时，core 会按 `AGENTOS_RUNTIME_ROUTING` 选择：默认 `priority`，固定用 `AGENTOS_RUNTIME_PRIORITY` 里排在最前的可用执行器；设为 `load` 则在可用执行器里挑排队/运行任务最少的一个，负载相同再按优先级。显式选择、绑定 Agent 或继续已有会话时不受影响，也不会中途切换执行器。
 
+新建任务时可以用 `dependsOn` 指定前置任务。前置任务全部验收完成后，等待中的任务才会自动入队；等待中的任务可以在工作台取消。Web 表单支持多选前置任务，CLI 使用 `--depends-on`。详见 [任务依赖](docs/v2/19-Task-Dependencies.md)。
+
 ## MVP 能力
 
 - 使用飞书 WebSocket 长连接接收消息，无需部署公网事件回调地址

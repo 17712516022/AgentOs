@@ -899,7 +899,11 @@ export class Workbench {
     }));
     const tasks = this.db.prepare(`
       SELECT t.id, t.project_id, t.title, t.state, t.version, t.created_at, p.name AS project_name,
-        d.stop_requested, d.error, r.state AS run_state, a.enabled=0 AS agent_paused
+        d.stop_requested, d.error, r.state AS run_state, a.enabled=0 AS agent_paused,
+        EXISTS (SELECT 1 FROM m2_task_dependencies link JOIN tasks dep ON dep.id=link.depends_on_task_id
+          WHERE link.task_id=t.id AND dep.state<>'completed') AS dependency_blocked,
+        (EXISTS (SELECT 1 FROM m3_reviews WHERE child_task_id=t.id)
+          OR EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id=t.id)) AS child_task
       FROM tasks t JOIN m2_tasks meta ON meta.task_id = t.id JOIN projects p ON p.id = t.project_id
       LEFT JOIN task_runs r ON r.id = (SELECT id FROM task_runs WHERE task_id = t.id ORDER BY attempt_no DESC LIMIT 1)
       LEFT JOIN m2_runs d ON d.run_id = r.id
@@ -962,6 +966,8 @@ export class Workbench {
     const task = this.task(id);
     const capabilities = this.taskActions(id);
     const context = this.db.prepare('SELECT * FROM m2_tasks WHERE task_id = ?').get(id)!;
+    const dependencies = this.taskDependencies(id);
+    const dependencyBlocked = task.state === 'blocked' && dependencies.some((dependency) => dependency.state !== 'completed');
     const runRows = this.db.prepare(`
       SELECT r.*, d.instruction, d.stop_requested, d.evidence_json, d.error, d.native_session_id, d.resumed, d.started_at, d.ended_at
       FROM task_runs r JOIN m2_runs d ON d.run_id = r.id WHERE r.task_id = ? ORDER BY r.attempt_no DESC
@@ -1005,7 +1011,7 @@ export class Workbench {
       JOIN m6_teams team ON team.id=tr.team_id WHERE tt.task_id=?
     `).get(id) as { id: string; team_id: string; root_task_id: string; stage: string; review_rounds: number;
       max_review_rounds: number; team_name: string; role: string; round: number } | undefined;
-    return { task, capabilities, agent, legacyReviewer, team: team && {
+    return { task, capabilities, agent, legacyReviewer, dependencies, dependencyBlocked, team: team && {
       id: team.id, teamId: team.team_id, teamName: team.team_name, rootTaskId: team.root_task_id,
       stage: team.stage, reviewRounds: team.review_rounds, maxReviewRounds: team.max_review_rounds,
       role: team.role, round: team.round,
@@ -1030,10 +1036,13 @@ export class Workbench {
     const team = this.db.prepare('SELECT stage FROM m6_team_runs WHERE root_task_id=?').get(taskId) as
       { stage: string } | undefined;
     const teamReady = !team || team.stage === 'acceptance' || team.stage === 'blocked';
+    const hasRun = Boolean(this.db.prepare('SELECT 1 FROM task_runs WHERE task_id = ? LIMIT 1').get(taskId));
+    const dependencyBlocked = this.isDependencyBlocked(task);
     return {
       accept: task.state === 'review_required' && teamReady,
       rework: ['review_required', 'failed', 'blocked', 'cancelled'].includes(task.state) &&
-        (!team || !['planning', 'plan_confirm', 'reviewing'].includes(team.stage)),
+        hasRun && (!team || !['planning', 'plan_confirm', 'reviewing'].includes(team.stage)),
+      cancel: dependencyBlocked && !hasRun && !this.isChild(taskId),
     };
   }
 
@@ -1081,7 +1090,10 @@ export class Workbench {
     let paths: string[];
     try { paths = validatePaths(input.paths); }
     catch (error) { throw error instanceof CoreError ? error : new CoreError(422, (error as Error).message); }
-    const fingerprint = digest({ ...input, paths });
+    const dependsOn = [...new Set(input.dependsOn ?? [])].sort();
+    if (dependsOn.length > 12) throw new CoreError(422, '前置任务最多 12 个');
+    const { dependsOn: _dependsOn, ...baseInput } = input;
+    const fingerprint = digest({ ...baseInput, paths, ...(dependsOn.length ? { dependsOn } : {}) });
     const old = this.db.prepare('SELECT fingerprint, task_id FROM m2_requests WHERE request_key = ?').get(key);
     if (old) {
       if (old.fingerprint !== fingerprint) throw new CoreError(409, '同一提交编号已用于另一项任务');
@@ -1089,6 +1101,18 @@ export class Workbench {
     }
     const project = this.repo.get('projects', input.projectId);
     if (!project || project.status !== 'active') throw new CoreError(404, '项目不存在或已归档');
+    const dependencyRows = dependsOn.length
+      ? this.db.prepare(`SELECT id, project_id, state FROM tasks WHERE id IN (${dependsOn.map(() => '?').join(',')})`)
+        .all(...dependsOn) as { id: string; project_id: string; state: Task['state'] }[]
+      : [];
+    if (dependencyRows.length !== dependsOn.length) throw new CoreError(422, '前置任务不存在');
+    if (dependencyRows.some((dependency) => dependency.project_id !== project.id)) {
+      throw new CoreError(422, '前置任务必须属于同一项目', 'dependency_scope');
+    }
+    if (dependsOn.some((dependency) => this.isChild(dependency))) {
+      throw new CoreError(422, '不能依赖只读子任务', 'dependency_scope');
+    }
+    const dependenciesReady = dependencyRows.every((dependency) => dependency.state === 'completed');
     const sessionId = input.sessionId ?? randomUUID();
     const session = input.sessionId ? this.repo.get('sessions', sessionId) : undefined;
     if (input.sessionId && (!session || session.project_id !== project.id || session.status !== 'open')) {
@@ -1120,12 +1144,18 @@ export class Workbench {
       if (agent) this.agents.bind(sessionId, agent);
     }
     const row: Task = { id: randomUUID(), project_id: project.id, session_id: sessionId, title: input.title,
-      description: input.description, state: input.requirePlan ? 'draft' : 'queued', version: 1, created_at: Date.now() };
+      description: input.description, state: input.requirePlan ? 'draft' : dependenciesReady ? 'queued' : 'blocked',
+      version: 1, created_at: Date.now() };
     this.repo.insert('tasks', row);
     this.db.prepare('INSERT INTO m2_tasks VALUES (?, ?, ?)').run(row.id, JSON.stringify(paths), input.acceptance);
     this.db.prepare('INSERT INTO m2_requests VALUES (?, ?, ?)').run(key, fingerprint, row.id);
     if (input.requireApproval || agent?.requireApproval) this.db.prepare('INSERT INTO m3_task_policy VALUES (?, 1)').run(row.id);
-    if (!input.requirePlan) this.queue(row, input.description, 1);
+    const insertDependency = this.db.prepare('INSERT INTO m2_task_dependencies VALUES (?, ?, ?, ?)');
+    for (const dependency of dependsOn) insertDependency.run(row.id, dependency, project.id, row.created_at);
+    if (!input.requirePlan) {
+      if (dependenciesReady) this.queue(row, input.description, 1);
+      else this.event('task.dependency_blocked', { project_id: project.id, task_id: row.id });
+    }
     return row.id;
   }
 
@@ -1200,8 +1230,13 @@ export class Workbench {
       }
       this.db.prepare('UPDATE m3_plans SET confirmed_at=? WHERE task_id=? AND revision=?').run(this.now(), id, revision);
       const attempt = this.nextAttempt(id);
-      this.setTask(id, 'queued');
-      this.queue(task, '实施已确认的方案 v' + revision, attempt);
+      if (this.dependenciesSatisfied(id)) {
+        this.setTask(id, 'queued');
+        this.queue(task, '实施已确认的方案 v' + revision, attempt);
+      } else {
+        this.setTask(id, 'blocked');
+        this.event('task.dependency_blocked', { project_id: task.project_id, task_id: id });
+      }
       this.event('plan.confirmed', { project_id: task.project_id, task_id: id });
       return { id, revision };
     });
@@ -1328,11 +1363,18 @@ export class Workbench {
       const run = this.db.prepare(`
         SELECT r.*, d.stop_requested, d.instruction FROM task_runs r JOIN m2_runs d ON d.run_id = r.id
         WHERE r.task_id = ? ORDER BY attempt_no DESC LIMIT 1
-      `).get(id) as unknown as PendingRun;
+      `).get(id) as unknown as PendingRun | undefined;
+      const capabilities = this.taskActions(id);
+      if (command === 'stop' && !run && capabilities.cancel) {
+        this.setTask(id, 'cancelled');
+        this.event('task.cancelled', { project_id: task.project_id, task_id: id });
+        return;
+      }
       if (!run) throw new CoreError(409, '该任务尚未开始执行');
-      if (command === 'accept' && this.taskActions(id).accept) {
+      if (command === 'accept' && capabilities.accept) {
         this.setTask(id, 'completed');
         this.event('task.completed', run);
+        this.releaseDependents(id);
       } else if (command === 'accept' && task.state === 'review_required') {
         throw new CoreError(409, '任务当前阶段暂不能验收');
       } else if (command === 'stop' && ['queued', 'starting', 'running'].includes(run.state)) {
@@ -1425,6 +1467,41 @@ export class Workbench {
     const task = this.repo.get('tasks', id);
     if (!task || !this.db.prepare('SELECT 1 FROM m2_tasks WHERE task_id = ?').get(id)) throw new CoreError(404, '任务不存在');
     return task;
+  }
+
+  private taskDependencies(taskId: string) {
+    return this.db.prepare(`
+      SELECT dep.id, dep.title, dep.state
+      FROM m2_task_dependencies link JOIN tasks dep ON dep.id = link.depends_on_task_id
+      WHERE link.task_id = ? ORDER BY dep.created_at, dep.id
+    `).all(taskId) as { id: string; title: string; state: Task['state'] }[];
+  }
+
+  private dependenciesSatisfied(taskId: string) {
+    return this.taskDependencies(taskId).every((dependency) => dependency.state === 'completed');
+  }
+
+  private isDependencyBlocked(task: Task) {
+    return task.state === 'blocked' && !this.dependenciesSatisfied(task.id);
+  }
+
+  /** Queue blocked tasks whose last outstanding dependency was just accepted. */
+  private releaseDependents(completedTaskId: string) {
+    const dependents = this.db.prepare(`
+      SELECT DISTINCT t.* FROM m2_task_dependencies link JOIN tasks t ON t.id = link.task_id
+      WHERE link.depends_on_task_id = ? AND t.state = 'blocked'
+    `).all(completedTaskId) as Task[];
+    for (const dependent of dependents) {
+      if (!this.dependenciesSatisfied(dependent.id)) continue;
+      // Tasks that already ran were blocked for another reason; only never-started
+      // dependency-blocked tasks are released automatically.
+      if (this.db.prepare('SELECT 1 FROM task_runs WHERE task_id = ? LIMIT 1').get(dependent.id)) continue;
+      const plan = this.latestPlan(dependent.id);
+      const instruction = plan?.confirmed_at != null ? '实施已确认的方案 v' + plan.revision : dependent.description;
+      this.setTask(dependent.id, 'queued');
+      this.queue(dependent, instruction, this.nextAttempt(dependent.id));
+      this.event('task.dependencies_ready', { project_id: dependent.project_id, task_id: dependent.id });
+    }
   }
 
   private setTask(id: string, state: Task['state']) {

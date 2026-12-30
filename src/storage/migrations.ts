@@ -455,6 +455,20 @@ const migrations = [
   ALTER TABLE m6_team_runs ADD COLUMN leader_agent_id TEXT;
   ALTER TABLE m6_team_runs ADD COLUMN leader_version INTEGER;
   `,
+  `
+  CREATE TABLE m2_task_dependencies (
+    task_id TEXT NOT NULL,
+    depends_on_task_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, depends_on_task_id),
+    CHECK (task_id <> depends_on_task_id),
+    FOREIGN KEY (task_id, project_id) REFERENCES tasks(id, project_id),
+    FOREIGN KEY (depends_on_task_id, project_id) REFERENCES tasks(id, project_id)
+  ) STRICT;
+  CREATE INDEX m2_task_dependencies_by_dependency
+    ON m2_task_dependencies(depends_on_task_id, task_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

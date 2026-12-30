@@ -21,6 +21,7 @@ const taskFields = z.object({
   acceptance: z.string().trim().max(4_000).default(''),
   requireApproval: z.boolean().optional(),
   runtimeId: z.string().regex(/^[a-z0-9-]{1,32}$/).optional(),
+  dependsOn: z.array(id).max(12).optional(),
 }).strict();
 const topicScope = z.object({
   channel: z.string().regex(/^[a-z0-9_-]{1,40}$/),

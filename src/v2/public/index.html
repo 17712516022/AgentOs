@@ -185,6 +185,9 @@
         <p id="task-file-status" class="field-note" role="status"></p>
         <div class="task-file-options" id="task-file-options" aria-label="当前提交中的文件"></div>
       </details>
+      <label for="task-depends-on">前置任务 <span>选填</span></label>
+      <select id="task-depends-on" name="dependsOn" multiple size="3"></select>
+      <p class="field-note">可多选。前置任务全部验收完成后，本任务才会自动入队执行。</p>
       <label>验收标准 <span>选填</span><textarea name="acceptance" rows="2" maxlength="4000"></textarea></label>
       <label class="checkbox"><input type="checkbox" name="requirePlan">先确认方案，再开始执行</label>
       <label class="checkbox"><input type="checkbox" name="requireApproval">写入隔离副本前先审批</label>
