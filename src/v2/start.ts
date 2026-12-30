@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -46,7 +46,9 @@ async function main() {
   const envFile = values['env-file'] ?? '.env';
   const envResult = loadEnv({ path: envFile, quiet: true });
   if (values['env-file'] && envResult.error) throw new Error('无法读取指定的环境文件', { cause: envResult.error });
-  const dataDir = values['data-dir'] ?? join(homedir(), '.local', 'share', 'agentos-v2');
+  const dataDir = values['data-dir'] ?? (process.platform === 'win32'
+    ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'agentos-v2')
+    : join(homedir(), '.local', 'share', 'agentos-v2'));
   const port = Number(values.port ?? 8765);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的端口');
   const roots = await Promise.all((values.allow ?? []).map(async (root) => {
@@ -78,7 +80,15 @@ async function main() {
     const { origin, token, server, closeRealtime } = await listen(workbench, port, {
       topics, backups: new Backups(storage), feishu,
       legacy: legacyToken ? { schedules: new LegacySchedules(storage, workbench), token: legacyToken } : undefined,
+      shutdown: () => close(),
     });
+    const accessUrl = `${origin}/#access=${token}`;
+    const accessUrlFile = join(storage.directory, 'access-url.txt');
+    try {
+      // Lets a desktop launcher reopen the browser without a terminal. The data
+      // directory is owner-only (NTFS ACL on Windows, 0600 on POSIX).
+      await writeFile(accessUrlFile, accessUrl + '\n', { mode: 0o600 });
+    } catch { console.error('无法记录本机访问链接，请使用终端中的链接'); }
     if (workbench.inspection) console.log('当前打开的是恢复副本检查模式。');
     topics.start();
     const maintenance = startMaintenance(storage, {
@@ -86,7 +96,7 @@ async function main() {
       pruneDays: Math.floor(envNumber('AGENTOS_PRUNE_DAYS', 30)),
       keepBackups: Math.floor(envNumber('AGENTOS_BACKUP_KEEP', 10)),
     });
-    console.log(`Agent OS · ${origin}/#access=${token}`);
+    console.log(`Agent OS · ${accessUrl}`);
     for (const runtime of runtimes) console.log(`${runtime.label} · ${runtime.available ? runtime.version : '不可用'}`);
     let closing = false;
     async function close() {
@@ -95,7 +105,13 @@ async function main() {
       closeRealtime();
       feishu?.close();
       const drained = new Promise<void>((resolve) => server.close(() => resolve()));
+      // Idle browser keep-alive sockets would otherwise hold server.close() open.
+      server.closeIdleConnections?.();
+      const force = setTimeout(() => server.closeAllConnections?.(), 2_000);
+      force.unref();
       await Promise.all([drained, workbench.shutdown(), topics.stop(), maintenance.stop()]);
+      clearTimeout(force);
+      await rm(accessUrlFile, { force: true }).catch(() => {});
       storage.close();
     }
     process.once('SIGINT', () => { void close(); });

@@ -4,18 +4,19 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
   appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  rmSync, statSync, symlinkSync, writeFileSync,
+  rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { createBackup, restoreBackup } from '../src/storage/backup.js';
 import { DATABASE_FILE, openStorage, verifyDatabase } from '../src/storage/database.js';
 import { applyLegacyImport, legacyReport, planLegacyImport } from '../src/storage/legacy.js';
 import { SCHEMA_VERSION, migrateSchema } from '../src/storage/migrations.js';
 import { createStorageRepository, type StorageRows } from '../src/storage/repository.js';
+import { linkOrSkip } from './symlink.js';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/m0/legacy-source.json', import.meta.url), 'utf8'));
 const cli = ['--import', 'tsx', 'src/storage-cli.ts'];
@@ -49,9 +50,15 @@ test('性能索引从上一版升级保留数据，并支持相同时间戳任�
   } finally { db.close(); }
 });
 
-function temporary(t: TestContext): string {
+const temporaryRoots: string[] = [];
+// Windows cannot remove an open SQLite file, so remove temporary roots after every
+// test-level cleanup hook (which closes storages) has finished.
+after(() => {
+  for (const root of temporaryRoots) rmSync(root, { recursive: true, force: true });
+});
+function temporary(_t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'agentos-m1-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  temporaryRoots.push(root);
   return root;
 }
 
@@ -225,10 +232,10 @@ test('重复 ID、坏 JSON、符号链接和旧目录写入都会被拒绝，源
   writeFileSync(join(source, 'data/sessions.json'), JSON.stringify([...sessions, sessions[0]]));
   writeFileSync(join(source, 'data/approval-flows.json'), '{bad json');
   rmSync(join(source, 'data/bot-identities.json'));
-  symlinkSync(join(source, '.env'), join(source, 'data/bot-identities.json'));
+  const hasLink = linkOrSkip(join(source, '.env'), join(source, 'data/bot-identities.json'));
   const plan = planLegacyImport(source);
   assert.equal(legacyReport(plan).blocked, true);
-  for (const code of ['duplicate_legacy_id', 'invalid_json', 'unsafe_file']) {
+  for (const code of ['duplicate_legacy_id', 'invalid_json', ...(hasLink ? ['unsafe_file'] : [])]) {
     assert.equal(plan.issues.some((issue) => issue.code === code), true);
   }
   const target = join(root, 'new');
@@ -241,7 +248,7 @@ test('重复 ID、坏 JSON、符号链接和旧目录写入都会被拒绝，源
 
   const clean = legacySource(join(root, 'clean'));
   const alias = join(root, 'alias');
-  symlinkSync(join(clean, 'data'), alias, 'dir');
+  linkOrSkip(join(clean, 'data'), alias, 'dir');
   const unsafe = spawnSync(process.execPath, [
     ...cli, 'migrate', '--apply', '--source', clean, '--target', join(alias, 'v2'),
   ], { encoding: 'utf8' });
@@ -286,7 +293,7 @@ test('备份包含 WAL 数据并可独立恢复；拒绝覆盖、坏校验和及
   const manifest = await createBackup(storage, bundle);
   assert.deepEqual(manifest.fileAssets?.map(({ ref }) => ref), ['data/downloads/sample.txt']);
   assert.deepEqual(readdirSync(bundle).sort(), [DATABASE_FILE, 'manifest.json']);
-  assert.equal(statSync(join(bundle, DATABASE_FILE)).mode & 0o077, 0);
+  if (process.platform !== 'win32') assert.equal(statSync(join(bundle, DATABASE_FILE)).mode & 0o077, 0);
   const restored = join(root, 'restored');
   await restoreBackup(bundle, restored);
   assert.equal(manifest.schemaVersion, SCHEMA_VERSION);
@@ -411,7 +418,7 @@ test('迁移识别真实工作目录、跨 Bot 关联、等大小附件变化和
   const actual = join(root, 'project');
   mkdirSync(actual);
   const alias = join(root, 'project-alias');
-  symlinkSync(actual, alias, 'dir');
+  linkOrSkip(actual, alias, 'dir');
   const sessions = structuredClone(fixture['data/sessions.json']);
   sessions[0].workspaceDir = actual;
   sessions[1].workspaceDir = alias;
@@ -486,7 +493,7 @@ test('旧 JSON 备份可校验恢复，保留原始字节和附件摘要，排�
   assert.equal(restore.status, 0, restore.stderr);
   for (const file of Object.keys(fixture)) {
     assert.deepEqual(readFileSync(join(restored, file)), readFileSync(join(source, file)));
-    assert.equal(statSync(join(restored, file)).mode & 0o077, 0);
+    if (process.platform !== 'win32') assert.equal(statSync(join(restored, file)).mode & 0o077, 0);
   }
   assert.deepEqual(sourceHashes(source), before);
   appendFileSync(join(bundle, 'data/sessions.json'), 'tampered');

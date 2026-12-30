@@ -154,6 +154,8 @@ interface ListenOptions {
   backups?: Backups;
   feishu?: FeishuChannels;
   legacy?: { schedules: LegacySchedules; token: string };
+  /** Called after an authenticated request asks the local Core to exit. */
+  shutdown?: () => void | Promise<void>;
 }
 
 export async function listen(workbench: Workbench, port: number, options: ListenOptions = {}) {
@@ -235,10 +237,15 @@ export async function listen(workbench: Workbench, port: number, options: Listen
         return;
       }
       if (!authenticated(request)) throw new CoreError(401, '请使用启动终端中的本机访问链接', 'owner_auth_required');
-      if (workbench.inspection && method !== 'GET' && path !== '/api/v1/backups' && path !== '/api/v1/backups/restore') {
+      if (workbench.inspection && method !== 'GET' && path !== '/api/v1/backups' && path !== '/api/v1/backups/restore' && path !== '/api/v1/shutdown') {
         throw new CoreError(409, '恢复副本处于检查模式，请核对后显式接管');
       }
-      if (method === 'GET' && path === '/api/v1/overview') {
+      if (method === 'POST' && path === '/api/v1/shutdown') {
+        const shutdown = options.shutdown;
+        if (!shutdown) throw new CoreError(404, '接口不存在');
+        send(response, 200, { closing: true });
+        setImmediate(() => { void Promise.resolve().then(shutdown).catch(() => {}); });
+      } else if (method === 'GET' && path === '/api/v1/overview') {
         send(response, 200, workbench.overview());
       } else if (method === 'GET' && path === '/api/v1/decisions') {
         const query = new URL(request.url ?? '/', origin).searchParams;

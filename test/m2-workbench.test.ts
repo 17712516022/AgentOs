@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import { Workbench } from '../src/v2/core.js';
 import type { Runtime, RuntimeRequest, RuntimeResult } from '../src/v2/runtime.js';
 import { listen } from '../src/v2/server.js';
 import { realpath } from '../src/v2/workspace.js';
+import { linkOrSkip } from './symlink.js';
 
 function makeRepo(path: string, file = 'note.txt') {
   mkdirSync(path, { recursive: true });
@@ -63,7 +64,7 @@ test('M2 本地认证、工作区授权、并行、同会话排队、证据、�
   assert.equal((await request('/projects', { path: first }, undefined, true, 'http://localhost:8080')).status, 403);
   assert.equal((await request('/projects', { path: outside })).status, 422);
   const alias = join(allowed, 'outside-alias');
-  symlinkSync(outside, alias, 'dir');
+  linkOrSkip(outside, alias, 'dir');
   assert.equal((await request('/projects', { path: alias })).status, 422);
   const a = await (await request('/projects', { path: first })).json();
   const b = await (await request('/projects', { path: second })).json();
@@ -123,7 +124,6 @@ test('M2 本地认证、工作区授权、并行、同会话排队、证据、�
 
 test('M2 重启后把未知运行与关联排队标为中断，不重新调用执行器', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'agentos-m2-recover-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'repo');
   makeRepo(source);
   const storage = openStorage(join(root, 'db'));
@@ -147,6 +147,7 @@ test('M2 重启后把未知运行与关联排队标为中断，不重新调用�
   storage.close();
   const reopened = openStorage(join(root, 'db'));
   t.after(() => reopened.close());
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const restarted = new Workbench(reopened, runtime, [await realpath(source)]);
   restarted.kick();
   for (const id of ['running', 'waiting']) {

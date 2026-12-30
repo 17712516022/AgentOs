@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isAsyncFunction } from 'node:util/types';
 import { assertStorageSchema, migrateSchema } from './migrations.js';
+import { isNotGroupOrWorldWritable, isOwnerOnly } from './permissions.js';
 
 export const DATABASE_FILE = 'agentos.sqlite';
 export const RESTORE_MARKER = 'agentos-restored.json';
@@ -24,19 +25,19 @@ function ensurePrivateFile(path: string): void {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   const info = lstatSync(path);
-  if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
+  if (!info.isFile() || info.nlink !== 1 || !isOwnerOnly(info)) {
     throw new Error('数据库和锁必须是权限为当前用户独占的普通文件');
   }
 }
 
 function checkDatabaseFiles(file: string): void {
   const info = lstatSync(file, { throwIfNoEntry: false });
-  if (!info?.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
+  if (!info?.isFile() || info.nlink !== 1 || !isOwnerOnly(info)) {
     throw new Error('源目录没有受保护的 Agent OS 2.0 数据库文件');
   }
   for (const suffix of ['-wal', '-shm', '-journal']) {
     const sidecar = lstatSync(file + suffix, { throwIfNoEntry: false });
-    if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1 || (sidecar.mode & 0o077) !== 0)) {
+    if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1 || !isOwnerOnly(sidecar))) {
       throw new Error('SQLite 辅助文件不是受保护的普通文件');
     }
   }
@@ -60,7 +61,7 @@ export function openStorage(directory: string): StorageDatabase {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const canonical = realpathSync.native(directory);
   const info = lstatSync(canonical);
-  if ((info.mode & 0o022) !== 0) {
+  if (!isNotGroupOrWorldWritable(info)) {
     throw new Error('数据目录不能允许其他用户写入');
   }
 

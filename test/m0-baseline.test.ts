@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -17,8 +17,12 @@ test('旧版话题创建会话、解析 CLI 事件并在重启后按 bot/群/话
   const manager = await SessionManager.open({ store });
   const adapter = new CodexAdapter();
   const sample = readFileSync(new URL('./fixtures/m0/codex-stream.jsonl', import.meta.url), 'utf8');
+  // Pass the multi-line JSONL through a file: Windows cmd.exe command lines cannot
+  // carry newlines inside an argument.
+  const sampleFile = join(directory, 'sample.jsonl');
+  writeFileSync(sampleFile, sample);
   // Execute the real runner against a harmless stand-in for the remote CLI.
-  const fakeArgs = ['-e', 'process.stdout.write(process.argv[1])', sample];
+  const fakeArgs = ['-e', "process.stdout.write(require('node:fs').readFileSync(process.argv[1],'utf8'))", sampleFile];
   const fake = Object.assign(adapter, { command: process.execPath, buildArgs: () => fakeArgs });
   const message = { messageId: 'm1', chatId: 'c1', threadId: '', rootId: 'root' };
   const resolved = await manager.resolve(message, 'codex', 'demo', directory);

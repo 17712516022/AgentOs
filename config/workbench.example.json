@@ -1,0 +1,6 @@
+{
+  "allow": ["D:\\repos"],
+  "port": 8765,
+  "dataDir": "D:\\agentos-data",
+  "node": ""
+}

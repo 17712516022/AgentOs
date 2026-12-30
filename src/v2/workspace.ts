@@ -34,6 +34,24 @@ export function validatePaths(paths: string[]): string[] {
 }
 
 const gitEnv = {
+  ...(process.platform === 'win32' ? {
+    // Git for Windows needs the Windows system variables (for Winsock, home directory,
+    // temp files and credential helpers) in addition to PATH.
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    WINDIR: process.env.WINDIR,
+    COMSPEC: process.env.COMSPEC,
+    PATHEXT: process.env.PATHEXT,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    USERPROFILE: process.env.USERPROFILE,
+    HOMEDRIVE: process.env.HOMEDRIVE,
+    HOMEPATH: process.env.HOMEPATH,
+    APPDATA: process.env.APPDATA,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    PROGRAMDATA: process.env.PROGRAMDATA,
+    PROGRAMFILES: process.env.PROGRAMFILES,
+    'PROGRAMFILES(X86)': process.env['PROGRAMFILES(X86)'],
+  } : {}),
   PATH: process.env.PATH,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
@@ -206,8 +224,10 @@ export async function applyEdits(root: string, files: SourceFile[], edits: Edit[
   try {
     for (const { path, content } of selected) {
       const before = eligible.get(path) ?? null;
-      const oldName = join('before', path);
-      const newName = join('after', path);
+      // Git diff headers must use forward slashes on every platform, otherwise
+      // `git apply -p2` on a Windows checkout cannot strip the a/before prefixes.
+      const oldName = 'before/' + path;
+      const newName = 'after/' + path;
       const newFile = join(staging, newName);
       await mkdir(dirname(newFile), { recursive: true });
       await writeFile(newFile, content, { flag: 'wx', mode: 0o600 });
@@ -215,9 +235,13 @@ export async function applyEdits(root: string, files: SourceFile[], edits: Edit[
         const oldFile = join(staging, oldName);
         await mkdir(dirname(oldFile), { recursive: true });
         await writeFile(oldFile, before, { flag: 'wx', mode: 0o600 });
-        const permissions = await lstat(join(root, path));
-        await chmod(newFile, permissions.mode & 0o777);
-        await chmod(oldFile, permissions.mode & 0o777);
+        if (process.platform !== 'win32') {
+          // Windows has no POSIX permission bits; chmod only toggles the read-only
+          // attribute there, which must not be copied onto the staged replacement file.
+          const permissions = await lstat(join(root, path));
+          await chmod(newFile, permissions.mode & 0o777);
+          await chmod(oldFile, permissions.mode & 0o777);
+        }
       }
       const diff = await git(staging, ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--', before === null ? '/dev/null' : oldName, newName])
         .then(({ stdout }) => stdout)

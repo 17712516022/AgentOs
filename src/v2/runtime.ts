@@ -1,7 +1,6 @@
-import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import { z } from 'zod';
+import { capture, spawnCommand, terminateTree } from '../process.js';
 import type { Edit } from './workspace.js';
 
 export interface RuntimeRequest {
@@ -47,17 +46,18 @@ function jsonSchemaOf(response: typeof Response | typeof ReadOnlyResponse | type
   return JSON.stringify(schema);
 }
 
-const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  /^(HOME|USER|LOGNAME|PATH|TMPDIR|LANG|LC_ALL|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)$/.test(key),
+const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
+  value !== undefined &&
+  /^(HOME|USER|LOGNAME|PATH|TMPDIR|TEMP|TMP|LANG|LC_ALL|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|HOMEDRIVE|HOMEPATH|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i.test(key),
 ));
 
 export async function detectClaude(command = 'claude', model?: string): Promise<Runtime> {
   const env = environment();
-  const supported = process.platform === 'darwin' || process.platform === 'linux';
+  const supported = ['darwin', 'linux', 'win32'].includes(process.platform);
   let version = '不可用';
   if (supported) {
     try {
-      const result = await promisify(execFile)(command, ['--version'], { env, timeout: 4_000, maxBuffer: 4_096 });
+      const result = await capture(command, ['--version'], { env, timeout: 4_000, maxBuffer: 4_096 });
       version = result.stdout.trim().slice(0, 120) || version;
     } catch { /* The workbench can still start and explain why submission is unavailable. */ }
   }
@@ -78,7 +78,7 @@ function runClaude(command: string, model: string | undefined, request: RuntimeR
       '--max-turns', '3', ...(model ? ['--model', model] : []),
       request.resume ? '--resume' : '--session-id', request.nativeId, '-p',
     ];
-    const child = spawn(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawnCommand(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let result: unknown;
     let session: unknown;
     let terminalReason: string | undefined;
@@ -88,11 +88,7 @@ function runClaude(command: string, model: string | undefined, request: RuntimeR
     let spawnedError = false;
     let outputBytes = 0;
     let killTimer: NodeJS.Timeout | undefined;
-    const send = (signal: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try { process.kill(-child.pid, signal); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill(signal); }
-    };
+    const send = (signal: NodeJS.Signals) => terminateTree(child, signal);
     const stop = () => {
       if (stopped) return;
       stopped = true;

@@ -59,6 +59,10 @@ export async function publishVerifiedDirectory<T>(destination: string, prepare: 
     // Reserve the name without replacing an existing directory. A concurrent writer
     // that populates the reserved directory makes rename fail rather than overwrite data.
     mkdirSync(destination, { mode: 0o700 });
+    // Windows cannot rename a directory over an existing reservation directory, even if
+    // it is empty. Remove the empty reservation first; rename itself still refuses to
+    // replace anything another writer created in the meantime.
+    if (process.platform === 'win32') rmdirSync(destination);
     try {
       renameSync(staging, destination);
       published = true;

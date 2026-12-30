@@ -2,6 +2,8 @@
 
 截至 2026-12-02，本机接口、两种 Runtime 的真实执行、SQLite 升级与回滚已验证。**M4 发布门槛待通过**，剩余项为真实飞书测试群验收。
 
+Windows 10/11 上的本机启动与自动测试见 [18-Windows-Support.md](18-Windows-Support.md)。
+
 ## 本机启动
 
 ```sh

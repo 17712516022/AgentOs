@@ -29,6 +29,10 @@ MVP 已经覆盖从需求澄清、产品方案确认、团队派发、开发执�
 
 可通过 `pnpm start:v2 --allow /path/to/repos` 启动 2.0 本机试用工作台。它使用本机执行器与独立数据目录。参见 [启动说明](docs/v2/13-M2-Workbench.md)、[M3 本机协作](docs/v2/14-M3-Collaboration.md) 和 [M4 渠道、接口与验收状态](docs/v2/15-M4-Channels-and-API.md)。
 
+Windows 10/11 同样支持：`pnpm start:v2 --allow D:\repos`。需要 Node.js 22.16+、Git for Windows，以及已安装并登录的 Claude Code 或 Codex CLI（原生 `.exe` 或 npm 生成的 `.cmd` 均可），也可以只用 `DEEPSEEK_API_KEY` 驱动 DeepSeek 执行器。数据目录默认为 `%LOCALAPPDATA%\agentos-v2`。详见 [Windows 运行说明](docs/v2/18-Windows-Support.md)。
+
+不想开终端时，双击仓库根目录的 `启动工作台.cmd`，或用 `scripts\install-workbench-shortcuts.ps1` 在桌面生成「AgentOS 工作台」「停止 AgentOS 工作台」快捷方式。首次启动会弹出目录选择框，授权目录、端口和数据目录保存在 `config/workbench.json`；服务运行期间会把本机访问链接写入数据目录的 `access-url.txt`，再次双击直接打开浏览器。
+
 飞书私聊中发送 `/bind <任务ID>` 可把该私聊绑定到任务；绑定后写入审批和待验收通知会回到同一个私聊。
 
 ### 项目团队（多 Agent 协作）
@@ -384,6 +388,7 @@ pnpm storage:v2 prune --source ~/.local/share/agentos-v2 \
 - 定时任务会在无人值守时执行 CLI。请限制目标工作目录、Bot 权限和任务内容。
 - 务必设置 `SCHEDULE_API_TOKEN`，并通过防火墙或反向代理限制定时任务 API；不要直接暴露到公网。
 - 飞书附件会写入本机，目前没有文件大小、数量、磁盘配额或自动清理限制。
+- 2.0 在 Windows 上不检查 POSIX 权限位（Windows 不维护这些权限位），数据目录保护依赖其继承的 NTFS ACL；请把 `--data-dir` 放在当前用户私有位置，不要使用共享或所有人可写的目录。
 - 建议使用低权限专用系统用户，并通过容器、虚拟机或独立开发机隔离可信边界。
 
 ## 当前限制

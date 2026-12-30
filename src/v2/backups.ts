@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBackup, readBackupManifest, restoreBackup } from '../storage/backup.js';
 import { openStorageSnapshot, type StorageDatabase } from '../storage/database.js';
+import { isOwnerOnly } from '../storage/permissions.js';
 import { CoreError } from './errors.js';
 
 const snapshotName = /^\d{13}-[a-f0-9-]{36}$/;
@@ -18,7 +19,7 @@ export class Backups {
       if (error.code !== 'EEXIST') throw error;
     });
     const info = await lstat(path);
-    if (!info.isDirectory() || (info.mode & 0o077) !== 0 || await realpath(path) !== path) {
+    if (!info.isDirectory() || !isOwnerOnly(info) || await realpath(path) !== path) {
       throw new CoreError(409, '备份或恢复目录必须为本机所有者独占的普通目录');
     }
     return path;

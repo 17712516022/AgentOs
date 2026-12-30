@@ -3,6 +3,7 @@ node_modules/
 dist/
 .env
 config/bots.json
+config/workbench.json
 data/
 example-project/
 *.log

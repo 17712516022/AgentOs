@@ -4,13 +4,13 @@ M2 提供一个无需飞书的本机 Core 和 Web 工作台。首个 Runtime 为
 
 ## 启动
 
-使用 Node.js 22.16+、pnpm 和已登录的 Claude Code。M2 实测参考环境为 macOS arm64。
+使用 Node.js 22.16+、pnpm 和已登录的 Claude Code。M2 最初在 macOS arm64 上实测；Windows 10/11 支持见 [18-Windows-Support.md](18-Windows-Support.md)。
 
 ```sh
 pnpm start:v2 --allow "$HOME/Projects"
 ```
 
-将授权目录改为允许注册的仓库所在目录。可以多次传入 `--allow`。从终端打开打印出的本机访问链接。默认数据目录为 `~/.local/share/agentos-v2`，默认地址为 `127.0.0.1:8765`。可用 `--data-dir` 和 `--port` 调整，测试时可用 `--port 0` 自动选端口。
+将授权目录改为允许注册的仓库所在目录。可以多次传入 `--allow`。从终端打开打印出的本机访问链接。默认数据目录为 `~/.local/share/agentos-v2`（Windows 为 `%LOCALAPPDATA%\agentos-v2`），默认地址为 `127.0.0.1:8765`。可用 `--data-dir` 和 `--port` 调整，测试时可用 `--port 0` 自动选端口。
 
 在「项目」注册 Git 根目录，然后在「我的工作」提交一项任务。为任务明确列出 1–12 个可读写的相对文本路径。新会话从仓库已提交的 HEAD 创建独立副本。继续现有会话时复用该副本的现有内容。没有改动主仓库的动作，接受成果只更新任务和事件记录。
 

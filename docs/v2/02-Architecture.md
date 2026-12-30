@@ -149,6 +149,6 @@ P0 Node.js 22+、pnpm、TypeScript、Fastify（拟）、SQLite WAL + Drizzle（�
 ## 9. 技术验证项
 
 1. 当前 adapter 的实际输出事件、取消行为、原生恢复能力及 CLI 版本矩阵。
-2. Node 22+ 在 macOS/Linux/Windows 的 SQLite 驱动打包可行性；Windows 作为兼容目标而非 P0 阻塞项，若现有用户需要须回归。
+2. Node 22+ 在 macOS/Linux/Windows 的 SQLite 驱动打包可行性；Windows 作为兼容目标而非 P0 阻塞项，若现有用户需要须回归（2026-12-30 已在 Windows 11 + Node 24.22.3 回归，见 [Windows 运行说明](18-Windows-Support.md)）。
 3. 飞书兼容 API、卡片交互、文档评论及原会话恢复行为。
 4. StackChan 音频双向传输、原厂与社区固件兼容、遥控器麦克风、功耗和主动播报（见 07）。

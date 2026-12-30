@@ -1,14 +1,13 @@
-import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import { z } from 'zod';
+import { capture, spawnCommand, terminateTree } from '../process.js';
 import type { Runtime, RuntimeRequest, RuntimeResult } from './runtime.js';
 
-const exec = promisify(execFile);
-const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  /^(HOME|USER|LOGNAME|PATH|TMPDIR|LANG|LC_ALL|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY)$/.test(key)));
+const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
+  value !== undefined &&
+  /^(HOME|USER|LOGNAME|PATH|TMPDIR|TEMP|TMP|LANG|LC_ALL|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|HOMEDRIVE|HOMEPATH|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i.test(key)));
 const Text = { type: 'string' } as const;
 const object = (properties: Record<string, unknown>) =>
   ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -31,7 +30,7 @@ const TeamReview = Base.extend({ verdict: z.enum(['approved', 'changes_requested
 export async function detectCodex(command = 'codex', model?: string, transport?: 'chatgpt-http'): Promise<Runtime> {
   const codexEnv = environment();
   const env = transport === 'chatgpt-http'
-    ? Object.fromEntries(Object.entries(codexEnv).filter(([key]) => key !== 'CODEX_API_KEY' && key !== 'OPENAI_API_KEY'))
+    ? Object.fromEntries(Object.entries(codexEnv).filter(([key]) => !/^(?:CODEX_API_KEY|OPENAI_API_KEY)$/i.test(key)))
     : codexEnv;
   const transportFlags = transport === 'chatgpt-http' ? [
     '-c', 'model_provider="agentos_chatgpt_http"',
@@ -39,13 +38,13 @@ export async function detectCodex(command = 'codex', model?: string, transport?:
   ] : [];
   let version = '不可用';
   let available = false;
-  if (['darwin', 'linux'].includes(process.platform)) {
+  if (['darwin', 'linux', 'win32'].includes(process.platform)) {
     try {
       const [{ stdout }, { stdout: help }, { stdout: features }, login] = await Promise.all([
-        exec(command, ['--version'], { env, timeout: 4000, maxBuffer: 100_000 }),
-        exec(command, ['exec', '--help'], { env, timeout: 4000, maxBuffer: 100_000 }),
-        exec(command, ['features', 'list'], { env, timeout: 4000, maxBuffer: 100_000 }),
-        transport ? exec(command, ['login', 'status'], { env, timeout: 4000, maxBuffer: 4096 }).catch(() => undefined) : undefined,
+        capture(command, ['--version'], { env, timeout: 4000, maxBuffer: 100_000 }),
+        capture(command, ['exec', '--help'], { env, timeout: 4000, maxBuffer: 100_000 }),
+        capture(command, ['features', 'list'], { env, timeout: 4000, maxBuffer: 100_000 }),
+        transport ? capture(command, ['login', 'status'], { env, timeout: 4000, maxBuffer: 4096 }).catch(() => undefined) : undefined,
       ]);
       version = stdout.trim().slice(0, 120) || version;
       available = version !== '不可用' && ['--ignore-user-config','--ignore-rules','--output-schema','read-only']
@@ -80,7 +79,7 @@ function runCodex(command: string, model: string | undefined, request: RuntimeRe
   const args = ['-a', 'never', 'exec', '--sandbox', 'read-only', ...rules,
     ...(request.resume ? ['resume', request.nativeId] : []), '-'];
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe','pipe','pipe'] });
+    const child = spawnCommand(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe','pipe','pipe'], windowsHide: true });
     const lines = createInterface({ input: child.stdout });
     let id: string | undefined;
     let answer: string | undefined;
@@ -89,10 +88,7 @@ function runCodex(command: string, model: string | undefined, request: RuntimeRe
     let stopping = false;
     let bytes = 0;
     let force: NodeJS.Timeout | undefined;
-    const kill = (signal: NodeJS.Signals) => { if (child.pid) {
-      try { process.kill(-child.pid, signal); }
-      catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ESRCH') child.kill(signal); }
-    } };
+    const kill = (signal: NodeJS.Signals) => terminateTree(child, signal);
     const stop = () => {
       if (stopping) return;
       stopping = true;

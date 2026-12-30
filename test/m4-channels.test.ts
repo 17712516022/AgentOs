@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -19,6 +19,7 @@ import type { Runtime, RuntimeRequest, RuntimeResult } from '../src/v2/runtime.j
 import { listen } from '../src/v2/server.js';
 import { Topics } from '../src/v2/topic.js';
 import { realpath } from '../src/v2/workspace.js';
+import { linkOrSkip } from './symlink.js';
 
 async function until(check: () => boolean) {
   for (let tries = 0; tries < 200; tries++) {
@@ -493,11 +494,14 @@ test('下载的 Run 补丁可用 Git 核对及应用，并固定在原执行记�
   assert.equal((await f.api('/tasks/' + differentTask + '/runs/' + run + '/patch')).status, 404);
 
   const receiver = join(f.dir, 'receiver');
-  execFileSync('git', ['clone', '-q', '--', f.repo, receiver]);
+  // Keep line endings byte-identical to the workbench's isolated copies; Git for Windows
+  // otherwise converts text to CRLF on checkout/apply according to the system config.
+  const noConvert = ['-c', 'core.autocrlf=false'];
+  execFileSync('git', [...noConvert, 'clone', '-q', '--', f.repo, receiver]);
   const patchFile = join(f.dir, 'export.patch');
   writeFileSync(patchFile, patch);
-  execFileSync('git', ['apply', '--check', '-p2', patchFile], { cwd: receiver });
-  execFileSync('git', ['apply', '-p2', patchFile], { cwd: receiver });
+  execFileSync('git', [...noConvert, 'apply', '--check', '-p2', patchFile], { cwd: receiver });
+  execFileSync('git', [...noConvert, 'apply', '-p2', patchFile], { cwd: receiver });
   assert.equal(readFileSync(join(receiver, filename), 'utf8'), 'Accepted fixture contents\n');
   assert.equal(readFileSync(join(receiver, added), 'utf8'), '');
   assert.equal(readFileSync(join(f.repo, filename), 'utf8'), 'Original text without newline');
@@ -519,7 +523,7 @@ test('下载的 Run 补丁可用 Git 核对及应用，并固定在原执行记�
   assert.match(updatePatch, /-Accepted fixture contents/);
   assert.match(updatePatch, /\+Second delivery contents/);
   writeFileSync(patchFile, updatePatch);
-  execFileSync('git', ['apply', '--check', '-p2', patchFile], { cwd: receiver });
+  execFileSync('git', [...noConvert, 'apply', '--check', '-p2', patchFile], { cwd: receiver });
 });
 
 test('决策列表只显示当前可处理的版本和成果，支持筛选及分页', async (t) => {
@@ -582,8 +586,8 @@ test('新任务文件选择按项目授权列出已提交路径，支持目录�
   }
   writeFileSync(join(f.repo, '.env'), 'fixture-only');
   writeFileSync(join(f.repo, 'large.txt'), 'X'.repeat(48 * 1024 + 1));
-  symlinkSync('note.txt', join(f.repo, 'linked.txt'));
-  execFileSync('git', ['add', '--', 'docs', '.env', 'large.txt', 'linked.txt'], { cwd: f.repo });
+  const linked = linkOrSkip('note.txt', join(f.repo, 'linked.txt'));
+  execFileSync('git', ['add', '--', 'docs', '.env', 'large.txt', ...(linked ? ['linked.txt'] : [])], { cwd: f.repo });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'File picker fixture'], { cwd: f.repo });
   writeFileSync(join(f.repo, 'uncommitted.txt'), 'Working copy only');
   const route = '/projects/' + f.project.id + '/files';
@@ -818,7 +822,7 @@ test('M5 Agent Skills 从已提交的项目 Markdown 预览并按顺序固定版
   write('.agents/skills/too-large/SKILL.md', 'x'.repeat(12 * 1024 + 1));
   write('.agents/skills/binary/SKILL.md', Buffer.from([0xc0, 0x00]));
   mkdirSync(join(f.repo, '.agents/skills/linked'), { recursive: true });
-  symlinkSync(join(f.repo, 'note.txt'), join(f.repo, '.agents/skills/linked/SKILL.md'));
+  linkOrSkip(join(f.repo, 'note.txt'), join(f.repo, '.agents/skills/linked/SKILL.md'));
   commit();
   write(guidePath, '# Uncommitted working copy');
 
