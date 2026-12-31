@@ -25,6 +25,7 @@
         <button class="nav-item" id="work-nav" aria-current="page">我的工作</button>
         <button class="nav-item" id="team-nav">团队</button>
         <button class="nav-item" id="decision-nav">决策</button>
+        <button class="nav-item" id="outcome-nav">成果</button>
         <button class="nav-item" id="project-nav">项目</button>
         <button class="nav-item" id="session-nav">会话</button>
         <button class="nav-item" id="schedule-nav">定时任务</button>
@@ -67,6 +68,26 @@
             <p class="field-note" id="decision-status" role="status"></p>
             <div id="decision-list"></div>
             <div id="decision-pages" class="inline-actions"></div>
+          </section>
+        </div>
+      </section>
+      <section id="outcomes" hidden aria-label="成果中心">
+        <div class="work-grid" id="outcome-board">
+          <section aria-label="成果列表">
+            <div class="decision-filters">
+              <label>项目<select id="outcome-project"><option value="">全部项目</option></select></label>
+              <label>范围<select id="outcome-state">
+                <option value="active">全部未归档</option>
+                <option value="pending">待验收</option>
+                <option value="accepted">已验收</option>
+                <option value="archived">已归档</option>
+              </select></label>
+            </div>
+            <h2>成果列表</h2>
+            <p class="field-note">成果来自已成功的执行记录。选择一项查看差异、检查和补丁，并在详情中验收或归档。</p>
+            <p class="field-note" id="outcome-status" role="status"></p>
+            <div id="outcome-list"></div>
+            <div id="outcome-pages" class="inline-actions"></div>
           </section>
         </div>
       </section>

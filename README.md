@@ -50,6 +50,7 @@ Windows 使用 `pnpm start:v2 --allow D:\repos`，或使用[免终端启动](#wi
 | 任务依赖 | 新建任务可用 `dependsOn` 指定前置任务；前置任务全部验收前任务处于 `blocked` 且不创建 Run；等待中的任务可取消。Web、HTTP API 和 CLI 均支持。见 [任务依赖](docs/v2/19-Task-Dependencies.md) |
 | 长期记忆 | 任务验收时自动记录成果摘要；可手动添加和删除；后续开发任务、方案和审查会带入最近 8 条项目记忆，按项目隔离。见 [长期记忆](docs/v2/20-Long-Term-Memory.md) |
 | MCP 工具 | Claude Code 与 Codex 可通过按 Run 授权的只读 MCP 服务使用 `search_memories` 和 `list_project_tasks`；凭证随 Run 结束失效。见 [MCP 工具](docs/v2/21-MCP-Tools.md) |
+| 成果中心 | 集中查看待验收和已验收成果：项目、执行器、摘要、改动文件、检查证据；打开详情查看差异和补丁并验收，已验收成果可归档或取消归档；归档后从「我的工作」历史隐藏。见 [成果中心](docs/v2/22-Outcome-Center.md) |
 | 决策与审批 | 决策页汇总待确认方案、写入审批和待验收成果；写入前可要求审批，支持摘要校验、过期和权限拒绝审计 |
 | 定时任务 | 一次性、固定间隔和 Cron；可绑定项目 Agent 或执行器并固定配置版本；记录跳过原因和执行历史 |
 | 数据与恢复 | SQLite WAL、显式迁移、在线备份、独立目录恢复和检查模式；后台清理旧会话副本、历史和旧备份 |
@@ -86,6 +87,7 @@ pnpm start:v2 --allow D:\repos
 - [M5 发布准备进度](docs/v2/16-M5-Core-Release-Progress.md)
 - [Windows 运行说明](docs/v2/18-Windows-Support.md)
 - [任务依赖](docs/v2/19-Task-Dependencies.md) · [长期记忆](docs/v2/20-Long-Term-Memory.md) · [MCP 工具](docs/v2/21-MCP-Tools.md)
+- [成果中心](docs/v2/22-Outcome-Center.md)
 
 <a id="quick-start"></a>
 
@@ -422,7 +424,7 @@ agent-os/
 | `pnpm start:v2` | 2.0 本机工作台，源码模式启动 |
 | `pnpm agentos:v2` | 2.0 本机 CLI（`--help` 查看命令） |
 | `pnpm storage:v2` | 2.0 数据迁移、备份、恢复和清理 |
-| `pnpm test` | 运行 Node.js 自动测试（当前 95 项） |
+| `pnpm test` | 运行 Node.js 自动测试（当前 97 项） |
 | `pnpm build` | 使用 TypeScript 编译到 `dist/` |
 | `pnpm probe:cli` | 格式化标准输入中的 CLI JSONL 事件 |
 | `pnpm probe:tool` | 验证 1.x Agent OS MCP 工具调用解析 |
@@ -478,9 +480,10 @@ pnpm storage:v2 prune --source ~/.local/share/agentos-v2 \
 - 真实 Claude Code / Codex CLI 的 MCP 服务器加载和工具调用尚未实机验证；当前 MCP 只有 `search_memories` 与 `list_project_tasks` 两个只读工具，不开放写工具或外部 MCP 服务器，DeepSeek 不接 MCP。
 - 任务依赖只支持“全部前置任务验收后执行”，依赖在创建时固定，不能修改、做条件分支或可视化 DAG；团队任务创建和 Web 定时任务表单暂不暴露依赖字段。
 - 长期记忆按最近更新时间读取 8 条，不做向量检索或相关性排序；不支持编辑已有记忆，升级前的历史任务不回填。
+- 成果中心聚合每个任务最近一次成功 Run 的差异和检查证据；暂不支持 PR 链接、附件、跨 Run 汇总或硬删除。归档只是软标记，不删除任务、证据或记忆。
 - 可视化工作流、数字办公室、硬件设备、桌面/移动原生端尚未实现；团队流程是固定的产品→开发→审查流程。
 - 数据库是单机单进程 SQLite；不提供多实例写入或分布式调度。当前没有生产级指标、告警和多用户权限模型。
-- 最近的 Web 交互（任务依赖表单、记忆页）未重新做浏览器端到端复跑，只完成了脚本语法检查。
+- 最近的 Web 交互（任务依赖表单、记忆页、成果中心）未重新做浏览器端到端复跑，只完成了脚本语法检查。
 
 ### 1.x 飞书模式
 

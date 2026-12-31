@@ -982,6 +982,7 @@ export class Workbench {
       LEFT JOIN m5_session_agents sa ON sa.session_id=t.session_id
       LEFT JOIN m5_agents a ON a.id=sa.agent_id
       WHERE NOT EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM m8_outcome_archives WHERE task_id=t.id)
       ORDER BY CASE t.state WHEN 'review_required' THEN 0 WHEN 'blocked' THEN 0 WHEN 'failed' THEN 0 WHEN 'draft' THEN 0 WHEN 'waiting_approval' THEN 0
         WHEN 'running' THEN 1 WHEN 'queued' THEN 1 ELSE 2 END, t.created_at DESC, t.id DESC LIMIT 200
     `).all();
@@ -1021,6 +1022,48 @@ export class Workbench {
       ORDER BY expires_at IS NULL, expires_at, requested_at, task_id LIMIT ? OFFSET ?
     `).all(this.now(), projectId, projectId, kind, kind, pageSize + 1, offset);
     return { items: rows.slice(0, pageSize), nextOffset: rows.length > pageSize ? offset + pageSize : null };
+  }
+
+  outcomes(projectId: string | null, state: 'review_required' | 'completed' | null, archived: boolean | null, offset: number) {
+    const pageSize = 40;
+    const archivedFlag = archived === null ? null : archived ? 1 : 0;
+    const rows = this.db.prepare(`
+      SELECT t.id, t.project_id, t.title, t.state, t.version, t.created_at, p.name AS project_name,
+        r.id AS run_id, r.attempt_no, r.config_snapshot_json, d.ended_at, d.evidence_json,
+        a.archived_at
+      FROM tasks t
+      JOIN projects p ON p.id = t.project_id
+      JOIN task_runs r ON r.id = (
+        SELECT id FROM task_runs WHERE task_id = t.id ORDER BY attempt_no DESC, rowid DESC LIMIT 1
+      )
+      JOIN m2_runs d ON d.run_id = r.id
+      LEFT JOIN m8_outcome_archives a ON a.task_id = t.id
+      WHERE r.state = 'succeeded' AND d.evidence_json IS NOT NULL
+        AND t.state IN ('review_required', 'completed')
+        AND NOT EXISTS (SELECT 1 FROM m3_reviews WHERE child_task_id = t.id)
+        AND NOT EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id = t.id)
+        AND (? IS NULL OR t.project_id = ?)
+        AND (? IS NULL OR t.state = ?)
+        AND (? IS NULL OR (a.task_id IS NOT NULL) = ?)
+      ORDER BY COALESCE(d.ended_at, t.created_at) DESC, t.id DESC
+      LIMIT ? OFFSET ?
+    `).all(projectId, projectId, state, state, archivedFlag, archivedFlag, pageSize + 1, offset) as {
+      id: string; project_id: string; title: string; state: 'review_required' | 'completed'; version: number;
+      created_at: number; project_name: string; run_id: string; attempt_no: number; config_snapshot_json: string;
+      ended_at: number | null; evidence_json: string; archived_at: number | null;
+    }[];
+    const items = rows.slice(0, pageSize).map(({ evidence_json, config_snapshot_json, ...row }) => {
+      const evidence = JSON.parse(evidence_json) as Evidence;
+      const runtime = JSON.parse(config_snapshot_json) as { id?: string; label?: string; model?: string };
+      return {
+        id: row.id, projectId: row.project_id, projectName: row.project_name, title: row.title, state: row.state,
+        version: row.version, createdAt: row.created_at, runId: row.run_id, attemptNo: row.attempt_no,
+        endedAt: row.ended_at, archivedAt: row.archived_at, summary: evidence.summary ?? '',
+        files: (evidence.changes ?? []).map((change) => change.path), checks: evidence.checks ?? [],
+        runtime: { id: runtime.id ?? '', label: runtime.label ?? '', model: runtime.model ?? null },
+      };
+    });
+    return { items, nextOffset: rows.length > pageSize ? offset + pageSize : null };
   }
 
   runPatch(taskId: string, runId: string) {
@@ -1094,7 +1137,9 @@ export class Workbench {
         id: approval.id, digest: approval.digest, state: approval.state, expires_at: approval.expires_at,
         edits: approval.state === 'pending' ? (JSON.parse(approval.proposal_json) as ApprovalProposal).result.edits : [],
       },
-      project: this.repo.get('projects', task.project_id), session: task.session_id ? this.repo.get('sessions', task.session_id) : null };
+      project: this.repo.get('projects', task.project_id), session: task.session_id ? this.repo.get('sessions', task.session_id) : null,
+      archivedAt: (this.db.prepare('SELECT archived_at FROM m8_outcome_archives WHERE task_id = ?').get(id) as
+        { archived_at: number } | undefined)?.archived_at ?? null };
   }
 
   create(input: TaskInput, key: string) {
@@ -1110,11 +1155,15 @@ export class Workbench {
     const teamReady = !team || team.stage === 'acceptance' || team.stage === 'blocked';
     const hasRun = Boolean(this.db.prepare('SELECT 1 FROM task_runs WHERE task_id = ? LIMIT 1').get(taskId));
     const dependencyBlocked = this.isDependencyBlocked(task);
+    const archived = Boolean(this.db.prepare('SELECT 1 FROM m8_outcome_archives WHERE task_id = ?').get(taskId));
+    const outcome = task.state === 'completed' && !this.isChild(taskId);
     return {
       accept: task.state === 'review_required' && teamReady,
       rework: ['review_required', 'failed', 'blocked', 'cancelled'].includes(task.state) &&
         hasRun && (!team || !['planning', 'plan_confirm', 'reviewing'].includes(team.stage)),
       cancel: dependencyBlocked && !hasRun && !this.isChild(taskId),
+      archive: outcome && !archived,
+      unarchive: outcome && archived,
     };
   }
 
@@ -1427,11 +1476,26 @@ export class Workbench {
     this.kick();
   }
 
-  action(id: string, command: 'accept' | 'stop' | 'rework', version: number, feedback = '', fresh = false) {
+  action(id: string, command: 'accept' | 'stop' | 'rework' | 'archive' | 'unarchive', version: number, feedback = '', fresh = false) {
     let abortId: string | undefined;
     this.storage.transaction(() => {
       const task = this.task(id);
       this.assertVersion(task, version);
+      if (command === 'archive' || command === 'unarchive') {
+        if (task.state !== 'completed') throw new CoreError(409, '只有已验收的成果可以归档');
+        if (this.isChild(id)) throw new CoreError(409, '只读子任务不能归档');
+        const archived = this.db.prepare('SELECT 1 FROM m8_outcome_archives WHERE task_id = ?').get(id);
+        if (command === 'archive' && !archived) {
+          this.db.prepare('INSERT INTO m8_outcome_archives (task_id, archived_at) VALUES (?, ?)').run(id, this.now());
+          this.db.prepare('UPDATE tasks SET version = version + 1 WHERE id = ?').run(id);
+          this.event('task.archived', { project_id: task.project_id, task_id: id });
+        } else if (command === 'unarchive' && archived) {
+          this.db.prepare('DELETE FROM m8_outcome_archives WHERE task_id = ?').run(id);
+          this.db.prepare('UPDATE tasks SET version = version + 1 WHERE id = ?').run(id);
+          this.event('task.unarchived', { project_id: task.project_id, task_id: id });
+        }
+        return;
+      }
       const run = this.db.prepare(`
         SELECT r.*, d.stop_requested, d.instruction FROM task_runs r JOIN m2_runs d ON d.run_id = r.id
         WHERE r.task_id = ? ORDER BY attempt_no DESC LIMIT 1

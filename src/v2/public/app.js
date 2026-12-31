@@ -1,7 +1,7 @@
 'use strict';
 const byId = (id) => document.getElementById(id);
 const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
-  memories: [], memoryRequest: 0 };
+  memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0 };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -22,6 +22,7 @@ const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating
   'team.retried': '团队继续返工', 'team.plan_confirmed': '方案已自动确认',
   'task.dependency_blocked': '等待前置任务', 'task.dependencies_ready': '前置任务完成，开始排队',
   'task.cancelled': '任务已取消',
+  'task.archived': '成果已归档', 'task.unarchived': '取消成果归档',
   'memory.created': '新增记忆', 'memory.deleted': '删除记忆', 'memory.recorded': '已记录长期记忆' };
 
 function el(tag, text, className) {
@@ -71,6 +72,7 @@ function show(view) {
     ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
     ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
     ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
+    ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
     ['projects', 'project-nav', '项目', '管理工作台可以使用的本地 Git 仓库。'],
     ['sessions', 'session-nav', '会话', '查看各项目的执行上下文，并从已有会话继续。'],
     ['settings', 'settings-nav', '设置', '管理项目 Agent、飞书话题与数据备份，查看本机执行器。'],
@@ -87,9 +89,9 @@ function show(view) {
     }
   }
   const detail = byId('detail');
-  const board = byId(view === 'decisions' ? 'decision-board' : 'work-board');
+  const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'teams', 'memories'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -221,6 +223,92 @@ async function refreshDecisions() {
       byId('decision-status').textContent = '暂时无法同步决策。';
     }
   }
+}
+function outcomeBadge(item) {
+  return el('span', item.archivedAt ? '已归档' : labels[item.state] ?? item.state, 'state ' + item.state);
+}
+function renderOutcomes() {
+  const root = byId('outcome-list');
+  const active = root.contains(document.activeElement) ? document.activeElement.dataset.outcomeTask : undefined;
+  const { items, nextOffset } = state.outcomes ?? { items: [], nextOffset: null };
+  root.replaceChildren();
+  if (!items.length) root.append(el('p', '此范围暂无成果。验收任务后会出现在这里。', 'empty'));
+  for (const item of items) {
+    const row = button(undefined, () => selectTask(item.id, 'outcomes'), 'row');
+    row.dataset.outcomeTask = item.id;
+    if (state.id === item.id) row.setAttribute('aria-current', 'true');
+    row.append(el('strong', item.title), outcomeBadge(item),
+      el('span', [item.projectName, item.files.length ? item.files.length + ' 个文件' : '无文件改动',
+        item.runtime?.label || item.runtime?.id || '执行器',
+        new Date(item.endedAt ?? item.createdAt).toLocaleString()].join(' · '), 'row-meta'));
+    if (item.summary) row.append(el('span', item.summary, 'row-meta'));
+    const passed = item.checks.filter((check) => check.status === 'passed').length;
+    const failed = item.checks.filter((check) => check.status === 'failed').length;
+    row.append(el('span', '检查：通过 ' + passed + ' · 失败 ' + failed + ' · 未验证 ' + (item.checks.length - passed - failed), 'row-meta'));
+    root.append(row);
+  }
+  const pages = byId('outcome-pages');
+  pages.replaceChildren();
+  if (state.outcomePrevious.length) pages.append(button('上一页', () => {
+    state.outcomeOffset = state.outcomePrevious.pop();
+    loadOutcomePage(true);
+  }, 'quiet'));
+  if (nextOffset !== null) pages.append(button('下一页', () => {
+    state.outcomePrevious.push(state.outcomeOffset);
+    state.outcomeOffset = nextOffset;
+    loadOutcomePage(true);
+  }, 'quiet'));
+  if (active) (root.querySelector('[data-outcome-task="' + CSS.escape(active) + '"]') ?? byId('outcome-state')).focus({ preventScroll: true });
+}
+function loadOutcomePage(moveFocus = false) {
+  state.outcomes = undefined;
+  byId('outcome-list').replaceChildren();
+  byId('outcome-pages').replaceChildren();
+  byId('outcome-status').textContent = '正在读取成果…';
+  void refreshOutcomes().then(() => {
+    if (moveFocus && state.view === 'outcomes') {
+      (byId('outcome-list').querySelector('button') ?? byId('outcome-state')).focus();
+    }
+  });
+}
+async function refreshOutcomes() {
+  const request = (state.outcomeRequest ?? 0) + 1;
+  state.outcomeRequest = request;
+  state.outcomeOffset ??= 0;
+  state.outcomePrevious ??= [];
+  const query = new URLSearchParams({ offset: state.outcomeOffset });
+  const project = byId('outcome-project').value;
+  if (project) query.set('project', project);
+  const filter = byId('outcome-state').value;
+  if (filter === 'pending') query.set('state', 'review_required');
+  else if (filter === 'accepted') {
+    query.set('state', 'completed');
+    query.set('archived', 'false');
+  } else if (filter === 'archived') query.set('archived', 'true');
+  else query.set('archived', 'false');
+  try {
+    const value = await api('/outcomes?' + query);
+    if (state.view !== 'outcomes' || state.outcomeRequest !== request) return;
+    if (!value.items.length && state.outcomePrevious.length) {
+      state.outcomeOffset = 0;
+      state.outcomePrevious = [];
+      return refreshOutcomes();
+    }
+    byId('outcome-status').textContent = '';
+    if (JSON.stringify(state.outcomes) !== JSON.stringify(value)) {
+      state.outcomes = value;
+      renderOutcomes();
+    }
+  } catch {
+    if (state.view === 'outcomes' && state.outcomeRequest === request) {
+      byId('outcome-status').textContent = '暂时无法同步成果。';
+    }
+  }
+}
+function resetOutcomePage() {
+  state.outcomeOffset = 0;
+  state.outcomePrevious = [];
+  loadOutcomePage(true);
 }
 function renderProjects() {
   const root = byId('project-list');
@@ -1178,6 +1266,7 @@ function renderDetail() {
   const title = el('div', undefined, 'status-line');
   title.append(dependencyBlocked ? el('span', '等待前置任务', 'state blocked') : badge(task.state, stopping),
     el('span', project.name, 'field-note'));
+  if (state.detail.archivedAt) title.append(el('span', '已归档', 'field-note'));
   if (agent) title.append(el('span', [agentVersion(agent), roleLabels[agent.role]].filter(Boolean).join(' · '), 'field-note'));
   root.append(title, el('p', run?.attempt_no > 1 ? run.instruction : task.description));
   if (team) root.append(el('p', ['团队：' + team.teamName, '阶段：' + (stageLabels[team.stage] ?? team.stage),
@@ -1212,6 +1301,8 @@ function renderDetail() {
     stop.disabled = stopping;
     actions.append(stop);
   }
+  if (writable && capabilities?.archive) actions.append(button('归档成果', (event) => runAction('archive', {}, event.currentTarget), 'quiet'));
+  if (writable && capabilities?.unarchive) actions.append(button('取消归档', (event) => runAction('unarchive', {}, event.currentTarget), 'quiet'));
   if (actions.childNodes.length) root.append(actions);
   if (parent) {
     root.append(button(parent.mode === 'plan' ? '查看所属任务' : '查看开发任务', () => selectTask(parent.task_id), 'quiet'));
@@ -1388,6 +1479,11 @@ function renderOverview(previous) {
     decisionPicker.replaceChildren(new Option('全部项目', ''),
       ...overview.projects.map((project) => new Option(project.name, project.id)));
     if (overview.projects.some((project) => project.id === decisionProject)) decisionPicker.value = decisionProject;
+    const outcomePicker = byId('outcome-project');
+    const outcomeProject = outcomePicker.value;
+    outcomePicker.replaceChildren(new Option('全部项目', ''),
+      ...overview.projects.map((project) => new Option(project.name, project.id)));
+    if (overview.projects.some((project) => project.id === outcomeProject)) outcomePicker.value = outcomeProject;
   }
   if (runtimesChanged) {
     const picker = byId('schedule-runtime');
@@ -1475,6 +1571,7 @@ async function fetchOverview() {
     if (changed) renderOverview(previous);
     if (state.view === 'settings') await refreshSettings();
     if (state.view === 'decisions') await refreshDecisions();
+    if (state.view === 'outcomes') await refreshOutcomes();
     if (state.view === 'schedules') {
       const schedules = await api('/schedules');
       if (JSON.stringify(schedules) !== JSON.stringify(state.schedules)) { state.schedules = schedules; renderSchedules(); }
@@ -1806,6 +1903,9 @@ byId('team-run-form').addEventListener('submit', async (event) => {
 });
 byId('work-nav').addEventListener('click', () => show('work'));
 byId('decision-nav').addEventListener('click', () => show('decisions'));
+byId('outcome-nav').addEventListener('click', () => show('outcomes'));
+byId('outcome-project').addEventListener('change', resetOutcomePage);
+byId('outcome-state').addEventListener('change', resetOutcomePage);
 for (const key of ['project','kind']) byId('decision-' + key).addEventListener('change', () => {
   state.decisionOffset = 0;
   state.decisionPrevious = [];

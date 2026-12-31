@@ -485,6 +485,12 @@ const migrations = [
   CREATE UNIQUE INDEX m7_memories_source_task ON m7_memories(source_task_id)
     WHERE source_task_id IS NOT NULL;
   `,
+  `
+  CREATE TABLE m8_outcome_archives (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id),
+    archived_at INTEGER NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

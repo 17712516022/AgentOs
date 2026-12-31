@@ -82,7 +82,7 @@ const Input = {
     z.object({ command: z.literal('updateAgent'), expectedVersion: positiveVersion, version: positiveVersion }).strict(),
   ]),
   action: z.object({
-    command: z.enum(['accept', 'stop', 'rework']), version: z.number().int().positive(),
+    command: z.enum(['accept', 'stop', 'rework', 'archive', 'unarchive']), version: z.number().int().positive(),
     feedback: z.string().trim().max(8_000).optional(), fresh: z.boolean().optional(),
   }).strict(),
   team: z.object({
@@ -272,6 +272,19 @@ export async function listen(workbench: Workbench, port: number, options: Listen
             (kind !== null && !['plan', 'approval', 'review'].includes(kind)) ||
             !Number.isSafeInteger(offset) || offset < 0) throw new CoreError(422, '决策筛选或分页参数无效');
         send(response, 200, workbench.decisions(project, kind, offset));
+      } else if (method === 'GET' && path === '/api/v1/outcomes') {
+        const query = new URL(request.url ?? '/', origin).searchParams;
+        const project = query.get('project');
+        const state = query.get('state');
+        const archived = query.get('archived');
+        const offset = Number(query.get('offset') ?? 0);
+        if ([...query.keys()].some((key) => !['project', 'state', 'archived', 'offset'].includes(key)) ||
+            (project !== null && !id.safeParse(project).success) ||
+            (state !== null && !['review_required', 'completed'].includes(state)) ||
+            (archived !== null && !['true', 'false'].includes(archived)) ||
+            !Number.isSafeInteger(offset) || offset < 0) throw new CoreError(422, '成果筛选或分页参数无效');
+        send(response, 200, workbench.outcomes(project, state as 'review_required' | 'completed' | null,
+          archived === null ? null : archived === 'true', offset));
       } else if (method === 'GET' && path === '/api/v1/audit') {
         const query = new URL(request.url ?? '/', origin).searchParams;
         const limit = Number(query.get('limit') ?? 25);
