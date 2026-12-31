@@ -8,6 +8,7 @@ test('本机访问码可请求关闭工作台，未认证请求被拒绝', async
   const workbench = {
     inspection: false,
     start() {},
+    setMcpEndpoint() {},
     audit: { denied() {} },
   } as unknown as Workbench;
   const { origin, token, server, closeRealtime } = await listen(workbench, 0, {

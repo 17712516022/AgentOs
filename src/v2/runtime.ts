@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { capture, spawnCommand, terminateTree } from '../process.js';
+import { mcpClaudeAllowedTool, mcpEndpointEnv, mcpServerInvocation, mcpServerName, mcpTokenEnv, type McpGrant } from './mcp.js';
 import type { Edit } from './workspace.js';
 
 export interface RuntimeRequest {
@@ -12,6 +16,8 @@ export interface RuntimeRequest {
   planDraft?: boolean;
   readOnlyReview?: boolean;
   teamReview?: boolean;
+  /** Run-scoped credentials for the read-only Agent OS MCP bridge. */
+  mcp?: McpGrant;
 }
 export interface PlanDraft { questions: string; spec: string; tickets: string }
 export interface ReviewDecision { verdict: 'approved' | 'changes_requested'; feedback: string }
@@ -23,6 +29,7 @@ export interface Runtime {
   available: boolean;
   model?: string;
   transport?: string;
+  mcp?: boolean;
   run(request: RuntimeRequest): Promise<RuntimeResult>;
 }
 
@@ -62,7 +69,7 @@ export async function detectClaude(command = 'claude', model?: string): Promise<
     } catch { /* The workbench can still start and explain why submission is unavailable. */ }
   }
   return {
-    id: 'claude', label: 'Claude Code', version, model, available: supported && version !== '不可用',
+    id: 'claude', label: 'Claude Code', version, model, mcp: true, available: supported && version !== '不可用',
     run: (request) => runClaude(command, model, request, env),
   };
 }
@@ -72,13 +79,34 @@ function runClaude(command: string, model: string | undefined, request: RuntimeR
   return new Promise((resolve, reject) => {
     const responseSchema = request.teamReview ? TeamReviewResponse
       : request.planDraft ? PlanningResponse : request.readOnlyReview ? ReadOnlyResponse : Response;
+    let mcpConfigFile: string | undefined;
+    const mcpArgs: string[] = [];
+    if (request.mcp) {
+      const invocation = mcpServerInvocation();
+      mcpConfigFile = join(request.cwd, '.agentos-mcp-' + randomUUID() + '.json');
+      writeFileSync(mcpConfigFile, JSON.stringify({
+        mcpServers: {
+          [mcpServerName]: {
+            type: 'stdio',
+            command: invocation.command,
+            args: invocation.args,
+            env: { [mcpEndpointEnv]: request.mcp.endpoint, [mcpTokenEnv]: request.mcp.token },
+          },
+        },
+      }), { mode: 0o600 });
+      mcpArgs.push('--mcp-config', mcpConfigFile, '--allowedTools', mcpClaudeAllowedTool);
+    }
     const args = [
       '--bare', '--strict-mcp-config', '--tools', '', '--permission-mode', 'dontAsk',
       '--verbose', '--output-format', 'stream-json', '--json-schema', jsonSchemaOf(responseSchema),
       '--max-turns', '3', ...(model ? ['--model', model] : []),
+      ...mcpArgs,
       request.resume ? '--resume' : '--session-id', request.nativeId, '-p',
     ];
     const child = spawnCommand(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const cleanupMcp = () => {
+      if (mcpConfigFile) { try { rmSync(mcpConfigFile, { force: true }); } catch { /* Best effort. */ } }
+    };
     let result: unknown;
     let session: unknown;
     let terminalReason: string | undefined;
@@ -113,9 +141,10 @@ function runClaude(command: string, model: string | undefined, request: RuntimeR
         }
       } catch { /* CLI noise is not model output. */ }
     });
-    child.on('error', () => { spawnedError = true; });
+    child.on('error', () => { spawnedError = true; cleanupMcp(); });
     child.stdin.on('error', () => {});
     child.once('close', (code) => {
+      cleanupMcp();
       lines.close();
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);

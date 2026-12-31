@@ -22,3 +22,4 @@ pnpm dev（tsx watch）/ pnpm start / pnpm build
 - Windows 上 `git apply -p2` 下载补丁失败 → diff 参数用 `join()` 生成了反斜杠路径 → Git diff/补丁路径必须固定用正斜杠；Git for Windows 的 `/dev/null` 可正常使用。
 - Windows PowerShell 5.1 读取无 BOM 的 UTF-8 `.ps1` 会按本地代码页解析导致中文乱码或语法错误 → 启动/安装脚本保存为 UTF-8 with BOM；隐藏启动 Node 时把 stdin/stdout/stderr 重定向到数据目录文件，避免子进程继承调用方管道。
 - 新增 SQLite 迁移后 `test/storage-m1.test.ts` 用 `SCHEMA_VERSION - 3` 模拟旧 schema 会漂移（期望版本随迁移数变化） → 固定模拟版本号并补齐该版本之后新表的 DROP 列表。
+- Claude Code 的 `--tools ""` 只限制内置工具、不禁用 MCP；在 `--permission-mode dontAsk` 下还要用 `--allowedTools "mcp__agent_os__*"` 自动放行工具调用。Codex 在 `-a never` 下需要 MCP 工具带 `readOnlyHint` 才不会被拒绝。

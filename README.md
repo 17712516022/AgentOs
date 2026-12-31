@@ -61,6 +61,8 @@ v2 飞书入口还支持 `/status` 查看当前阶段、`/accept` 验收成果�
 
 任务验收后会自动把成果摘要写入项目长期记忆；后续任务、方案和审查会带入最近 8 条记忆。侧栏「记忆」页可以查看、手动添加和删除项目记忆。详见 [长期记忆](docs/v2/20-Long-Term-Memory.md)。
 
+Claude Code 与 Codex 运行时还会接入按 Run 授权的只读 MCP 工具桥，可用 `search_memories` 和 `list_project_tasks` 读取当前项目的记忆与任务列表；凭证随 Run 结束失效，不开放写操作或外部 MCP 服务器。详见 [MCP 工具](docs/v2/21-MCP-Tools.md)。
+
 ## MVP 能力
 
 - 使用飞书 WebSocket 长连接接收消息，无需部署公网事件回调地址

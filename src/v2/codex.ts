@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { capture, spawnCommand, terminateTree } from '../process.js';
+import { mcpEndpointEnv, mcpServerInvocation, mcpServerName, mcpTokenEnv, mcpToolNames } from './mcp.js';
 import type { Runtime, RuntimeRequest, RuntimeResult } from './runtime.js';
 
 const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
@@ -53,7 +54,7 @@ export async function detectCodex(command = 'codex', model?: string, transport?:
     } catch { /* The other runtime remains usable. */ }
   }
   return {
-    id: 'codex', label: 'Codex', version, model, transport, available,
+    id: 'codex', label: 'Codex', version, model, transport, mcp: true, available,
     run: async (request) => {
       if (!available) throw new Error(transport
         ? 'Codex HTTPS 模式需要可用的本机 CLI 和 ChatGPT 登录' : 'Codex 未通过只读运行能力探测');
@@ -73,13 +74,25 @@ function runCodex(command: string, model: string | undefined, request: RuntimeRe
   request.signal.throwIfAborted();
   const rules = [
     '--ignore-user-config', '--ignore-rules', '--disable', 'shell_tool', '--disable', 'hooks',
-    '--disable', 'plugins', '--skip-git-repo-check', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
+    '--disable', 'plugins', '--skip-git-repo-check', '-c', 'web_search="disabled"',
     '-c', 'model_reasoning_effort="low"', ...transportFlags, '--output-schema', schema, '--json', ...(model ? ['--model', model] : []),
   ];
+  const mcpArgs = request.mcp ? (() => {
+    const invocation = mcpServerInvocation();
+    return [
+      '-c', `mcp_servers.${mcpServerName}.command=${JSON.stringify(invocation.command)}`,
+      '-c', `mcp_servers.${mcpServerName}.args=${JSON.stringify(invocation.args)}`,
+      '-c', `mcp_servers.${mcpServerName}.env_vars=${JSON.stringify([mcpEndpointEnv, mcpTokenEnv])}`,
+    ];
+  })() : ['-c', 'mcp_servers={}'];
   const args = ['-a', 'never', 'exec', '--sandbox', 'read-only', ...rules,
+    ...mcpArgs,
     ...(request.resume ? ['resume', request.nativeId] : []), '-'];
+  const runEnv = request.mcp
+    ? { ...env, [mcpEndpointEnv]: request.mcp.endpoint, [mcpTokenEnv]: request.mcp.token }
+    : env;
   return new Promise((resolve, reject) => {
-    const child = spawnCommand(command, args, { cwd: request.cwd, env, detached: true, stdio: ['pipe','pipe','pipe'], windowsHide: true });
+    const child = spawnCommand(command, args, { cwd: request.cwd, env: runEnv, detached: true, stdio: ['pipe','pipe','pipe'], windowsHide: true });
     const lines = createInterface({ input: child.stdout });
     let id: string | undefined;
     let answer: string | undefined;
@@ -111,8 +124,12 @@ function runCodex(command: string, model: string | undefined, request: RuntimeRe
         if (event.type === 'turn.completed') terminal = true;
         if (event.type === 'turn.failed') failure = 'Codex 未完成任务，请检查本机登录、模型和网络';
         if (event.type.startsWith('item.') && ['command_execution','file_change','mcp_tool_call','web_search','collab_tool_call'].includes(event.item?.type)) {
-          failure = 'Codex 发起了未授权的工具调用，已停止执行';
-          stop();
+          const allowedMcp = Boolean(request.mcp) && event.item.type === 'mcp_tool_call' &&
+            event.item.server === mcpServerName && mcpToolNames.includes(event.item.tool);
+          if (!allowedMcp) {
+            failure = 'Codex 发起了未授权的工具调用，已停止执行';
+            stop();
+          }
         }
         if (event.type === 'item.completed' && event.item?.type === 'agent_message') answer = event.item.text;
       } catch { /* Non-JSON diagnostics are not safe to return to a client. */ }

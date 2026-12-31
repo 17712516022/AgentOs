@@ -11,6 +11,7 @@ import { LegacyCreate, LegacyManage, LegacyPatch, type LegacySchedules } from '.
 import type { Topics } from './topic.js';
 import { realtime } from './realtime.js';
 import { CoreError, type Workbench } from './core.js';
+import { mcpToolSchemas } from './mcp.js';
 import { maxAgentSkills, skillBlob, skillName, skillSources } from './skills.js';
 
 const MAX_BODY = 48 * 1024;
@@ -58,6 +59,10 @@ const Input = {
     projectId: id, title: z.string().trim().min(1).max(120), content: z.string().trim().min(1).max(4_000),
   }).strict(),
   memoryAction: z.object({ command: z.literal('delete'), version: positiveVersion }).strict(),
+  mcpTool: z.discriminatedUnion('name', [
+    z.object({ name: z.literal('search_memories'), arguments: mcpToolSchemas.search_memories }).strict(),
+    z.object({ name: z.literal('list_project_tasks'), arguments: mcpToolSchemas.list_project_tasks }).strict(),
+  ]),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -147,7 +152,7 @@ function auditOperation(path: string): AuditOperation {
     const operation = path.split('/')[3];
     switch (operation) {
       case 'login': case 'projects': case 'tasks': case 'approvals': case 'schedules':
-      case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories':
+      case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories': case 'mcp':
         return operation === 'team-runs' ? 'teams' : operation;
     }
   }
@@ -230,6 +235,12 @@ export async function listen(workbench: Workbench, port: number, options: Listen
       }
       if (method === 'GET' && path === '/api/v1/health') {
         send(response, 200, { ready: true });
+        return;
+      }
+      if (method === 'POST' && path === '/api/v1/mcp/tool') {
+        const toolToken = request.headers.authorization?.replace(/^Bearer /, '') ?? '';
+        const tool = await body(request, Input.mcpTool);
+        send(response, 200, { result: workbench.mcpTool(toolToken, tool.name, tool.arguments) });
         return;
       }
       const bearer = equals(request.headers.authorization?.replace(/^Bearer /, ''), token);
@@ -463,6 +474,7 @@ export async function listen(workbench: Workbench, port: number, options: Listen
     workbench.audit.denied('websocket', 'subscribe', denial);
     return false;
   });
+  workbench.setMcpEndpoint(origin);
   workbench.start();
   return { origin, token, server, closeRealtime };
 }
