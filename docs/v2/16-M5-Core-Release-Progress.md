@@ -1,6 +1,6 @@
 # M5 Core 发布准备进度
 
-当前处于发布准备阶段。89 项自动化测试通过（2026-12-30 在 Windows 11 25H2 上复跑，含 Windows 适配与任务依赖测试）。
+当前处于发布准备阶段。92 项自动化测试通过（2026-12-31 在 Windows 11 25H2 上复跑，含 Windows 适配、任务依赖与长期记忆测试）。
 
 | 范围 | 已验证 |
 |---|---|
@@ -22,7 +22,7 @@
 | 五并发延迟 | 两轮本机测试覆盖五个同时运行的任务和暂停读取的订阅者。工作台状态的 P95 均低于 1 秒。见 [并发验收报告](17-M5-Concurrency-Acceptance.md)。 |
 | 事件积压与恢复 | 100,000 条历史事件下，暂停读取的订阅者触及发送缓冲上限后被断开。已验证浏览器离线期间结果继续提交、过期游标重取快照，以及随后继续接收任务状态。见 [断线恢复验收](17-M5-Concurrency-Acceptance.md#发送积压和断线恢复)。 |
 | 浏览器 | 隔离 Chrome 验证仅用键盘提交任务、展开差异和接受成果，也验证了键盘重命名、提交后恢复焦点、续接预填、查看设置、选择计划执行器、绑定和解除话题，以及创建和校验恢复快照。390px 宽度无横向溢出，验证过程中无未捕获的脚本异常。 |
-| Windows | Windows 11 25H2、Node.js 24.22.3、Git for Windows 2.55 上 89 项自动化测试通过；编译后的工作台实际启动，隐藏启动器与停止流程、登录、首页与概览接口验证通过。真实 Claude Code / Codex CLI 与飞书群未在本机验证。见 [Windows 运行说明](18-Windows-Support.md)。 |
+| Windows | Windows 11 25H2、Node.js 24.22.3、Git for Windows 2.55 上 92 项自动化测试通过；编译后的工作台实际启动，隐藏启动器与停止流程、登录、首页与概览接口验证通过。真实 Claude Code / Codex CLI 与飞书群未在本机验证。见 [Windows 运行说明](18-Windows-Support.md)。 |
 
 ## 首次使用
 
@@ -134,7 +134,15 @@ Windows 上使用 `pnpm start:v2 --allow D:\repos`，默认数据目录为 `%LOC
 
 SQLite schema 15 增加 `m2_task_dependencies`，复合外键保证同项目；依赖在创建时固定，天然无环，重复 ID 去重。事件 `task.dependency_blocked`、`task.dependencies_ready`、`task.cancelled` 已加入事件流与工作台时间线。详情接口返回 `dependencies`、`dependencyBlocked` 与 `capabilities.cancel`；任务列表返回 `dependency_blocked`、`child_task`。
 
-自动化测试见 [任务依赖](19-Task-Dependencies.md)：覆盖等待/自动入队/验收、等待中取消、依赖校验与幂等、带方案任务的依赖确认。全量测试 89 项通过，`pnpm build` 通过。新增 Web 表单与详情交互未做浏览器端到端复跑。
+自动化测试见 [任务依赖](19-Task-Dependencies.md)：覆盖等待/自动入队/验收、等待中取消、依赖校验与幂等、带方案任务的依赖确认。全量测试 92 项通过，`pnpm build` 通过。新增 Web 表单与详情交互未做浏览器端到端复跑。
+
+## 长期记忆
+
+侧栏“记忆”页保存项目级长期记忆。任务验收时自动把最近一次 Run 的成果摘要写入 `m7_memories`；也可以手动添加和删除。后续开发任务、产品拟方案和审查会读取最近 8 条记忆作为背景，记忆按项目隔离，标题与正文有长度上限，注入时正文截取 2000 字并标记为不可信背景数据。
+
+`GET /api/v1/memories?project=<ID>`、`POST /api/v1/memories` 和 `POST /api/v1/memories/<ID>`（删除，带版本）提供接口；写入需要本机访问码，恢复检查模式只读。SQLite schema 16 增加 `m7_memories` 与来源任务唯一索引，备份包含记忆。升级前的历史任务不回填记忆。
+
+自动化测试见 [长期记忆](20-Long-Term-Memory.md)：覆盖手动记忆注入与跨项目隔离、验收后自动记录并在后续任务复用、删除版本校验与内容/认证校验。全量测试 92 项通过。记忆页未做浏览器端到端复跑。
 
 ## 剩余验收
 

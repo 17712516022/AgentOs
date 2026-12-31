@@ -21,3 +21,4 @@ pnpm dev（tsx watch）/ pnpm start / pnpm build
 - Windows 上备份/恢复报 `EPERM` → Windows 不能把目录 rename 覆盖到已存在的占位目录 → 发布前先移除空占位目录再 rename，已存在目标仍返回 EEXIST。
 - Windows 上 `git apply -p2` 下载补丁失败 → diff 参数用 `join()` 生成了反斜杠路径 → Git diff/补丁路径必须固定用正斜杠；Git for Windows 的 `/dev/null` 可正常使用。
 - Windows PowerShell 5.1 读取无 BOM 的 UTF-8 `.ps1` 会按本地代码页解析导致中文乱码或语法错误 → 启动/安装脚本保存为 UTF-8 with BOM；隐藏启动 Node 时把 stdin/stdout/stderr 重定向到数据目录文件，避免子进程继承调用方管道。
+- 新增 SQLite 迁移后 `test/storage-m1.test.ts` 用 `SCHEMA_VERSION - 3` 模拟旧 schema 会漂移（期望版本随迁移数变化） → 固定模拟版本号并补齐该版本之后新表的 DROP 列表。

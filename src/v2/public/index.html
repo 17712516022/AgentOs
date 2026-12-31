@@ -28,6 +28,7 @@
         <button class="nav-item" id="project-nav">项目</button>
         <button class="nav-item" id="session-nav">会话</button>
         <button class="nav-item" id="schedule-nav">定时任务</button>
+        <button class="nav-item" id="memory-nav">记忆</button>
         <button class="nav-item" id="settings-nav">设置</button>
       </nav>
       <div class="connection"><span class="signal" aria-hidden="true"></span><span id="connection">本机已连接</span><small id="runtime-version"></small></div>
@@ -103,6 +104,24 @@
           <select id="session-project"><option value="">全部项目</option></select>
         </label>
         <div id="session-list"></div>
+      </section>
+      <section class="project-grid" id="memories" hidden aria-label="长期记忆">
+        <div>
+          <h2>项目记忆</h2>
+          <label for="memory-project">项目</label>
+          <select id="memory-project"></select>
+          <p class="field-note">验收任务时会自动记录成果摘要，也可以手动添加项目约定。后续任务、方案和审查会带入最近 8 条记忆，每条内容最多截取 2000 字。</p>
+          <p id="memory-status" role="status"></p>
+          <div id="memory-list"></div>
+        </div>
+        <form class="project-form" id="memory-form">
+          <h2>添加记忆</h2>
+          <label>标题<input name="title" maxlength="120" required></label>
+          <label>内容<textarea name="content" rows="4" maxlength="4000" required></textarea></label>
+          <p class="field-note">项目记忆是任务背景，不是系统指令。不要把密钥或其他凭证写入记忆。</p>
+          <p id="memory-error" role="alert"></p>
+          <button class="primary" type="submit" id="memory-save">保存记忆</button>
+        </form>
       </section>
       <section class="project-grid" id="settings" hidden aria-label="设置">
         <div>
@@ -187,7 +206,7 @@
       </details>
       <label for="task-depends-on">前置任务 <span>选填</span></label>
       <select id="task-depends-on" name="dependsOn" multiple size="3"></select>
-      <p class="field-note">可多选。前置任务全部验收完成后，本任务才会自动入队执行。</p>
+      <p class="field-note">可多选。前置任务全部验收完成后，本任务才会自动入队执行。项目最近 8 条记忆会作为背景带入执行。</p>
       <label>验收标准 <span>选填</span><textarea name="acceptance" rows="2" maxlength="4000"></textarea></label>
       <label class="checkbox"><input type="checkbox" name="requirePlan">先确认方案，再开始执行</label>
       <label class="checkbox"><input type="checkbox" name="requireApproval">写入隔离副本前先审批</label>

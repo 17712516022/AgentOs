@@ -76,6 +76,7 @@ p { margin-top: 6px; }
 .detail .status-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 9px 0 14px; }
 .detail section, .detail .scope { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 15px; }
 .detail p, .field-note { overflow-wrap: anywhere; }
+.memory-content { white-space: pre-wrap; }
 .definition { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 10px; font-size: 13px; }
 .definition dd { margin: 0; overflow-wrap: anywhere; }
 code, pre { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; }

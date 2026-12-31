@@ -469,6 +469,22 @@ const migrations = [
   CREATE INDEX m2_task_dependencies_by_dependency
     ON m2_task_dependencies(depends_on_task_id, task_id);
   `,
+  `
+  CREATE TABLE m7_memories (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_task_id TEXT REFERENCES tasks(id),
+    source_run_id TEXT REFERENCES task_runs(id),
+    version INTEGER NOT NULL CHECK (version > 0),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX m7_memories_by_project ON m7_memories(project_id, updated_at DESC, created_at DESC);
+  CREATE UNIQUE INDEX m7_memories_source_task ON m7_memories(source_task_id)
+    WHERE source_task_id IS NOT NULL;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

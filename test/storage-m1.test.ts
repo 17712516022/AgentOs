@@ -28,7 +28,8 @@ test('性能索引从上一版升级保留数据，并支持相同时间戳任�
     db.exec(`DROP TABLE m6_team_tasks; DROP TABLE m6_team_run_members; DROP TABLE m6_team_runs;
       DROP TABLE m6_team_members; DROP TABLE m6_teams;
       DROP TABLE m2_task_dependencies;
-      PRAGMA user_version = ${SCHEMA_VERSION - 3}`);
+      DROP TABLE m7_memories;
+      PRAGMA user_version = 12`);
     const repo = createStorageRepository(db);
     repo.insert('projects', project('p1'));
     repo.insert('sessions', session);
@@ -334,7 +335,7 @@ test('从 V1 升级时保留已有项目；拒绝接管其他应用的 SQLite �
   const directory = join(root, 'old-schema');
   const v1 = openStorage(directory);
   createStorageRepository(v1.db).insert('projects', project('existing'));
-  v1.db.exec('DROP INDEX tasks_by_session_created; DROP INDEX events_by_task; DROP TABLE m6_team_tasks; DROP TABLE m6_team_run_members; DROP TABLE m6_team_runs; DROP TABLE m6_team_members; DROP TABLE m6_teams; DROP TABLE m5_legacy_bot_agents; DROP TABLE m5_feishu_channels; DROP TABLE m5_agent_skills; DROP TABLE m5_session_agents; DROP TABLE m5_agent_revisions; DROP TABLE m5_agents; DROP TABLE security_audit; DROP TABLE m4_legacy_schedules; DROP TABLE m4_legacy_creates; DROP TABLE m4_deliveries; DROP TABLE m4_delivery_cursor; DROP TABLE m4_inbox; DROP TABLE m4_topic_tasks; DROP TABLE m4_topics; DROP TABLE m3_notifications; DROP TABLE m3_outbox; DROP TABLE m3_schedule_firings; DROP TABLE m3_schedules; DROP TABLE m3_approvals; DROP TABLE m3_reviews; DROP TABLE m3_plan_jobs; DROP TABLE m3_plans; DROP TABLE m3_task_policy; DROP TABLE m2_requests; DROP TABLE m2_runs; DROP TABLE m2_task_dependencies; DROP TABLE m2_tasks; DROP TABLE legacy_records; DROP TABLE legacy_import_batches; PRAGMA user_version = 1');
+  v1.db.exec('DROP INDEX tasks_by_session_created; DROP INDEX events_by_task; DROP TABLE m6_team_tasks; DROP TABLE m6_team_run_members; DROP TABLE m6_team_runs; DROP TABLE m6_team_members; DROP TABLE m6_teams; DROP TABLE m5_legacy_bot_agents; DROP TABLE m5_feishu_channels; DROP TABLE m5_agent_skills; DROP TABLE m5_session_agents; DROP TABLE m5_agent_revisions; DROP TABLE m5_agents; DROP TABLE security_audit; DROP TABLE m4_legacy_schedules; DROP TABLE m4_legacy_creates; DROP TABLE m4_deliveries; DROP TABLE m4_delivery_cursor; DROP TABLE m4_inbox; DROP TABLE m4_topic_tasks; DROP TABLE m4_topics; DROP TABLE m3_notifications; DROP TABLE m3_outbox; DROP TABLE m3_schedule_firings; DROP TABLE m3_schedules; DROP TABLE m3_approvals; DROP TABLE m3_reviews; DROP TABLE m3_plan_jobs; DROP TABLE m3_plans; DROP TABLE m3_task_policy; DROP TABLE m2_requests; DROP TABLE m2_runs; DROP TABLE m2_task_dependencies; DROP TABLE m2_tasks; DROP TABLE m7_memories; DROP TABLE legacy_records; DROP TABLE legacy_import_batches; PRAGMA user_version = 1');
   v1.close();
   const oldFile = join(directory, DATABASE_FILE);
   const oldBytes = readFileSync(oldFile);

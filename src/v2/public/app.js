@@ -1,6 +1,7 @@
 'use strict';
 const byId = (id) => document.getElementById(id);
-const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null };
+const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
+  memories: [], memoryRequest: 0 };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -20,7 +21,8 @@ const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating
   'team.paused': '团队已暂停', 'team.resumed': '团队已继续', 'team.stopped': '团队已停止',
   'team.retried': '团队继续返工', 'team.plan_confirmed': '方案已自动确认',
   'task.dependency_blocked': '等待前置任务', 'task.dependencies_ready': '前置任务完成，开始排队',
-  'task.cancelled': '任务已取消' };
+  'task.cancelled': '任务已取消',
+  'memory.created': '新增记忆', 'memory.deleted': '删除记忆', 'memory.recorded': '已记录长期记忆' };
 
 function el(tag, text, className) {
   const element = document.createElement(tag);
@@ -73,6 +75,7 @@ function show(view) {
     ['sessions', 'session-nav', '会话', '查看各项目的执行上下文，并从已有会话继续。'],
     ['settings', 'settings-nav', '设置', '管理项目 Agent、飞书话题与数据备份，查看本机执行器。'],
     ['schedules', 'schedule-nav', '定时任务', '安排本机任务，查看每次触发和跳过原因。'],
+    ['memories', 'memory-nav', '记忆', '保存项目长期上下文，让后续任务复用已验收成果。'],
   ];
   for (const [key, nav, title, caption] of views) {
     byId(key).hidden = view !== key;
@@ -86,7 +89,7 @@ function show(view) {
   const detail = byId('detail');
   const board = byId(view === 'decisions' ? 'decision-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'teams'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'teams', 'memories'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -284,6 +287,86 @@ function renderSessions() {
   });
   root.replaceChildren(...(entries.length ? entries : [el('p', '此范围暂无会话。提交任务后可在这里继续。', 'empty')]));
   if (focused) root.querySelector('[data-session-action="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+}
+function syncMemoryProjectOptions() {
+  const select = byId('memory-project');
+  const projects = state.overview?.projects ?? [];
+  const signature = JSON.stringify(projects.map((project) => [project.id, project.name]));
+  if (select.dataset.signature !== signature) {
+    const current = select.value;
+    select.replaceChildren(...projects.map((project) => new Option(project.name, project.id)));
+    select.dataset.signature = signature;
+    if (projects.some((project) => project.id === current)) select.value = current;
+  }
+  if (!select.value && projects.length) select.value = projects[0].id;
+  select.disabled = !projects.length;
+  byId('memory-save').disabled = !projects.length || Boolean(state.overview?.inspection);
+}
+async function loadMemories(force = false) {
+  syncMemoryProjectOptions();
+  const projectId = byId('memory-project').value;
+  const request = (state.memoryRequest ?? 0) + 1;
+  state.memoryRequest = request;
+  if (!projectId) {
+    state.memories = [];
+    byId('memory-status').textContent = '';
+    renderMemories();
+    return;
+  }
+  try {
+    const { memories } = await api('/memories?project=' + encodeURIComponent(projectId));
+    if (state.memoryRequest !== request || byId('memory-project').value !== projectId) return;
+    if (force || JSON.stringify(memories) !== JSON.stringify(state.memories)) {
+      state.memories = memories;
+      renderMemories();
+    }
+    byId('memory-status').textContent = '';
+    byId('memory-save').disabled = Boolean(state.overview?.inspection);
+  } catch (error) {
+    if (state.memoryRequest !== request) return;
+    state.memories = [];
+    renderMemories();
+    byId('memory-status').textContent = error.message;
+  }
+}
+function renderMemories() {
+  const root = byId('memory-list');
+  root.replaceChildren();
+  if (!byId('memory-project').value) {
+    root.append(el('p', '请先注册并选择一个项目。', 'empty'));
+    return;
+  }
+  const memories = state.memories ?? [];
+  if (!memories.length) {
+    root.append(el('p', '此项目暂无记忆。验收任务后会自动记录成果摘要。', 'empty'));
+    return;
+  }
+  const writable = !state.overview?.inspection;
+  for (const memory of memories) {
+    const entry = el('article', undefined, 'project-entry');
+    entry.append(el('h3', memory.title), el('p', memory.content, 'memory-content'));
+    const meta = [memory.source === 'task' ? '来自已验收任务' : '手动添加',
+      new Date(memory.updated_at ?? memory.created_at).toLocaleString()];
+    if (memory.version > 1) meta.push('第 ' + memory.version + ' 版');
+    entry.append(el('p', meta.join(' · '), 'field-note'));
+    const actions = el('div', undefined, 'actions');
+    if (memory.source_task_id) actions.append(button('查看来源任务', () => selectTask(memory.source_task_id), 'quiet'));
+    if (writable) actions.append(button('删除', (event) => deleteMemory(memory, event.currentTarget), 'quiet'));
+    if (actions.childNodes.length) entry.append(actions);
+    root.append(entry);
+  }
+}
+async function deleteMemory(memory, trigger) {
+  if (!window.confirm('删除记忆「' + memory.title + '」？')) return;
+  trigger.disabled = true;
+  try {
+    await api('/memories/' + memory.id, { command: 'delete', version: memory.version });
+    notice('记忆已删除。');
+    await loadMemories(true);
+  } catch (error) {
+    byId('memory-status').textContent = error.message;
+    trigger.disabled = false;
+  }
 }
 function runtimeOptions() {
   return state.overview.runtimes ?? [state.overview.runtime];
@@ -1396,6 +1479,7 @@ async function fetchOverview() {
       const schedules = await api('/schedules');
       if (JSON.stringify(schedules) !== JSON.stringify(state.schedules)) { state.schedules = schedules; renderSchedules(); }
     }
+    if (state.view === 'memories') await loadMemories();
     if (taskId) {
       try {
         const latest = await api('/tasks/' + taskId);
@@ -1729,6 +1813,7 @@ for (const key of ['project','kind']) byId('decision-' + key).addEventListener('
 });
 byId('project-nav').addEventListener('click', () => show('projects'));
 byId('session-nav').addEventListener('click', () => show('sessions'));
+byId('memory-nav').addEventListener('click', () => show('memories'));
 byId('settings-nav').addEventListener('click', () => show('settings'));
 byId('agent-create').addEventListener('click', () => openAgent());
 byId('agent-migrate').addEventListener('click', () => openAgent(undefined, true));
@@ -1830,6 +1915,29 @@ byId('topic-form').addEventListener('submit', async (event) => {
   }
 });
 byId('session-project').addEventListener('change', renderSessions);
+byId('memory-project').addEventListener('change', () => {
+  state.memories = [];
+  byId('memory-status').textContent = '';
+  renderMemories();
+  void loadMemories(true);
+});
+byId('memory-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const projectId = byId('memory-project').value;
+  if (!projectId) { byId('memory-error').textContent = '请先选择项目。'; return; }
+  const data = Object.fromEntries(new FormData(form));
+  const submit = byId('memory-save');
+  submit.disabled = true;
+  try {
+    await api('/memories', { projectId, title: data.title, content: data.content });
+    form.reset();
+    byId('memory-error').textContent = '';
+    notice('记忆已保存。');
+    await loadMemories(true);
+  } catch (error) { byId('memory-error').textContent = error.message; }
+  finally { submit.disabled = !projectId || Boolean(state.overview?.inspection); }
+});
 byId('schedule-nav').addEventListener('click', () => show('schedules'));
 byId('schedule-project').addEventListener('change', () => updateScheduleAgentOptions(false));
 byId('schedule-agent').addEventListener('change', renderScheduleAgentPolicy);

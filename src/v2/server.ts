@@ -54,6 +54,10 @@ const Input = {
   token: z.object({ token: z.string().max(128) }).strict(),
   project: z.object({ path: z.string().trim().min(1).max(4096), name: z.string().trim().max(80).optional() }).strict(),
   projectRename: z.object({ version: z.number().int().positive(), name: z.string().trim().min(1).max(80) }).strict(),
+  memory: z.object({
+    projectId: id, title: z.string().trim().min(1).max(120), content: z.string().trim().min(1).max(4_000),
+  }).strict(),
+  memoryAction: z.object({ command: z.literal('delete'), version: positiveVersion }).strict(),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -143,7 +147,7 @@ function auditOperation(path: string): AuditOperation {
     const operation = path.split('/')[3];
     switch (operation) {
       case 'login': case 'projects': case 'tasks': case 'approvals': case 'schedules':
-      case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit':
+      case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories':
         return operation === 'team-runs' ? 'teams' : operation;
     }
   }
@@ -262,6 +266,18 @@ export async function listen(workbench: Workbench, port: number, options: Listen
         const limit = Number(query.get('limit') ?? 25);
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new CoreError(422, '审计条数须为 1 到 100');
         send(response, 200, { entries: workbench.audit.list(limit) });
+      } else if (method === 'GET' && path === '/api/v1/memories') {
+        const query = new URL(request.url ?? '/', origin).searchParams;
+        const projectId = query.get('project');
+        if (query.size !== 1 || !projectId || !id.safeParse(projectId).success) throw new CoreError(422, '项目筛选无效');
+        send(response, 200, { memories: workbench.listMemories(projectId) });
+      } else if (method === 'POST' && path === '/api/v1/memories') {
+        send(response, 201, workbench.createMemory(await body(request, Input.memory)));
+      } else if (method === 'POST' && path.startsWith('/api/v1/memories/')) {
+        const memoryId = path.slice('/api/v1/memories/'.length);
+        if (!id.safeParse(memoryId).success) throw new CoreError(404, '找不到记忆');
+        const action = await body(request, Input.memoryAction);
+        send(response, 200, workbench.deleteMemory(memoryId, action.version));
       } else if (method === 'GET' && path === '/api/v1/channels') {
         send(response, 200, { web: true, feishu: options.feishu?.status() ?? { enabled: false, instances: [] } });
       } else if (options.feishu && method === 'POST' && path === '/api/v1/channels/feishu') {

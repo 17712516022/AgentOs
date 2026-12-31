@@ -37,6 +37,6 @@ Agent OS 2.0 将现有飞书驱动的远程 CLI Agent 工作台演进为本地�
 
 ## 实施入口
 
-实施计划见 [10-Implementation-and-Acceptance.md](10-Implementation-and-Acceptance.md)。当前接口及验收状态见 [15-M4-Channels-and-API.md](15-M4-Channels-and-API.md)，发布准备进度见 [16-M5-Core-Release-Progress.md](16-M5-Core-Release-Progress.md)，Windows 运行说明见 [18-Windows-Support.md](18-Windows-Support.md)，任务依赖见 [19-Task-Dependencies.md](19-Task-Dependencies.md)。
+实施计划见 [10-Implementation-and-Acceptance.md](10-Implementation-and-Acceptance.md)。当前接口及验收状态见 [15-M4-Channels-and-API.md](15-M4-Channels-and-API.md)，发布准备进度见 [16-M5-Core-Release-Progress.md](16-M5-Core-Release-Progress.md)，Windows 运行说明见 [18-Windows-Support.md](18-Windows-Support.md)，任务依赖见 [19-Task-Dependencies.md](19-Task-Dependencies.md)，长期记忆见 [20-Long-Term-Memory.md](20-Long-Term-Memory.md)。
 
 先读 01、02、03、08，冻结 P0 范围；在仓库建立基线测试和迁移样本，再逐步提交。不要为重构一次性移动所有目录，也不要在迁移前删除原始 JSON。所有新增代码与示例均应纳入原仓库许可证及第三方许可审查。
