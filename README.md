@@ -2,68 +2,131 @@
 
 # Agent OS
 
-### 把飞书变成 Claude Code / Codex 的远程 Agent 工作台
+### 本地优先的 Agent 工作台 · 也可用飞书远程指挥
 
-[![MVP](https://img.shields.io/badge/status-MVP-16a34a)](#mvp-能力)
+[![Agent OS 2.0](https://img.shields.io/badge/Agent%20OS-2.0%20Core-16a34a)](#agent-os-20)
 [![Node.js](https://img.shields.io/badge/Node.js-22.16%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-ESM-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![pnpm](https://img.shields.io/badge/pnpm-11-F69220?logo=pnpm&logoColor=white)](https://pnpm.io/)
+[![Windows](https://img.shields.io/badge/Windows-supported-0078D4?logo=windows&logoColor=white)](#windows-run)
 [![License](https://img.shields.io/badge/License-ISC-4B5563)](#license)
 
-**飞书话题即任务 · 原生 CLI 会话 · 多 Bot 协作 · 人工审批 · 定时执行**
+**项目与任务 · 多 Agent 团队 · 审批与证据 · 长期记忆 · 只读 MCP 工具 · 定时执行**
 
-[能力](#mvp-能力) · [工作流](#工作流) · [快速开始](#快速开始) · [命令](#飞书命令) · [配置](#bot-配置) · [安全](#安全边界)
+[2.0 工作台](#agent-os-20) · [快速开始](#quick-start) · [飞书 1.x](#feishu-mode) · [文档](#docs) · [开发命令](#development) · [安全](#安全边界)
 
 </div>
 
 ---
 
-Agent OS 通过飞书长连接接收消息，把一个飞书话题映射为一个可持续的 Agent 会话，并在指定工作目录中调用 Claude Code 或 Codex。执行过程会持续更新飞书卡片，展示当前动作、工具轨迹、耗时、上下文与最终结果。
+Agent OS 把 Claude Code、Codex、DeepSeek 组织成一个可审计的 Agent 工作台：项目、会话、任务和 Run 有持久状态，团队协作、审批、执行证据、长期记忆和定时任务在同一套 Core 中管理。也可以通过飞书远程驱动本地 Agent。
 
-MVP 已经覆盖从需求澄清、产品方案确认、团队派发、开发执行、风险审批到定时任务的完整闭环。它适合个人或小团队在可信环境中远程驱动本地 Agent，不是面向公网的多租户平台。
+仓库有两种入口：
+
+- **Agent OS 2.0 本机工作台（主要开发线，发布准备中）**：浏览器工作台 + SQLite + 本机执行器，围绕项目、会话、任务和 Run 组织工作。见 [2.0 工作台](#agent-os-20) 和 [2.0 设计文档](docs/v2/README.md)。
+- **1.x 飞书远程模式（兼容保留）**：一个飞书话题映射为一个 Agent 会话，多个 Bot 可通过话题协作。见 [飞书入口](#feishu-mode)。
 
 > [!WARNING]
-> 当前版本会让 CLI 直接访问本机工作目录，Codex 默认使用 `--yolo`。请只在可信群聊和隔离良好的开发机上运行。
+> 1.x 飞书模式会让 CLI 直接访问本机工作目录；Codex 在 macOS/Linux 使用 `--yolo`，Windows 使用 `--dangerously-bypass-approvals-and-sandbox`，只应在可信群聊和隔离开发机中使用。2.0 默认让执行器只读选定文件并返回结构化编辑提案，但本机访问码、MCP 工具凭证和数据目录仍需按[安全边界](#安全边界)保护。
+
+<a id="agent-os-20"></a>
 
 ## Agent OS 2.0 本机工作台
 
-可通过 `pnpm start:v2 --allow /path/to/repos` 启动 2.0 本机试用工作台。它使用本机执行器与独立数据目录。参见 [启动说明](docs/v2/13-M2-Workbench.md)、[M3 本机协作](docs/v2/14-M3-Collaboration.md) 和 [M4 渠道、接口与验收状态](docs/v2/15-M4-Channels-and-API.md)。
+2.0 的 Core 只监听本机回环地址，提供 Web 工作台、REST/WebSocket API 和 CLI；数据保存在 SQLite。它不要求飞书凭证，适合在本机管理多个仓库和多个 Agent。
 
-Windows 10/11 同样支持：`pnpm start:v2 --allow D:\repos`。需要 Node.js 22.16+、Git for Windows，以及已安装并登录的 Claude Code 或 Codex CLI（原生 `.exe` 或 npm 生成的 `.cmd` 均可），也可以只用 `DEEPSEEK_API_KEY` 驱动 DeepSeek 执行器。数据目录默认为 `%LOCALAPPDATA%\agentos-v2`。详见 [Windows 运行说明](docs/v2/18-Windows-Support.md)。
-
-不想开终端时，双击仓库根目录的 `启动工作台.cmd`，或用 `scripts\install-workbench-shortcuts.ps1` 在桌面生成「AgentOS 工作台」「停止 AgentOS 工作台」快捷方式。首次启动会弹出目录选择框，授权目录、端口和数据目录保存在 `config/workbench.json`；服务运行期间会把本机访问链接写入数据目录的 `access-url.txt`，再次双击直接打开浏览器。
-
-飞书私聊中发送 `/bind <任务ID>` 可把该私聊绑定到任务；绑定后写入审批和待验收通知会回到同一个私聊。
-
-### 项目团队（多 Agent 协作）
-
-在「团队」页为项目创建团队，绑定产品、开发和审查 Agent。每个角色可以配置多个 Agent，提交团队任务时按执行器可用性和当前负载选择；可指定 Team Leader，其指引会随任务传给各角色；可配置审查轮次上限、是否自动返工、方案是否必须人工确认。
-
-提交团队任务后，Core 自动推进：
-
-```text
-产品 Agent 拟方案 →（可选人工确认）→ 开发 Agent 实现 → 审查 Agent 审查
-        ↑                                      ↓ 需要修改且在轮次上限内
-        └────────────── 自动返工 ←────────────┘
-审查通过 → 用户验收 → 团队任务完成
+```bash
+pnpm start:v2 --allow /path/to/repos
 ```
 
-团队页直接提供待确认方案摘要、待审批写入文件列表、审查结论和验收/返工操作，也支持暂停、继续、停止团队运行；阻塞时记录原因，并可「继续返工并重置轮次」。团队阶段会发出 `team.plan_ready`、`team.review_passed`、`team.rework_requested`、`team.blocked`、`team.completed` 事件，绑定飞书话题后可收到通知。团队页还展示运行时间线、各 Agent 任务与耗时以及产物摘要。
+Windows 使用 `pnpm start:v2 --allow D:\repos`，或使用[免终端启动](#windows-run)。需要 Node.js 22.16+、Git，以及至少一个可用执行器：已安装并登录的 Claude Code 或 Codex CLI，或设置 `DEEPSEEK_API_KEY` 使用 DeepSeek 执行器。默认地址为 `127.0.0.1:8765`。
 
-相关 API：`GET/POST /api/v1/teams`、`POST /api/v1/teams/<团队ID>`、`POST /api/v1/teams/<团队ID>/runs`、`GET /api/v1/team-runs`、`POST /api/v1/team-runs/<运行ID>`（`pause/resume/stop/retry`）。
+| 能力 | 说明 |
+|---|---|
+| 项目、会话、任务和 Run | 在 `--allow` 目录内注册 Git 仓库；每个会话从已提交的 HEAD 创建隔离副本；任务由 Run 执行，保存差异、SHA-256、Git 格式检查和证据，支持验收、返工、停止和补丁下载 |
+| 本机执行器 | Claude Code、Codex、DeepSeek；可用 `AGENTOS_RUNTIME_ROUTING=priority|load` 和 `AGENTOS_RUNTIME_PRIORITY` 选择执行器；显式指定或绑定 Agent、继续已有会话时不切换执行器 |
+| 项目 Agent 与 Skills | 开发、产品、审查三种角色；配置版本随会话和 Run 固定；Skill 正文从项目 Git 提交中的 `.agents/skills/` 或 `.claude/skills/` 读取，每个 Agent 最多绑定 6 个 |
+| 项目团队 | 产品拟方案 → 可选人工确认 → 开发实现 → 审查 → 自动返工；支持 Team Leader、多成员、审查轮次上限、暂停、继续、停止、阻塞原因和团队事件通知 |
+| 任务依赖 | 新建任务可用 `dependsOn` 指定前置任务；前置任务全部验收前任务处于 `blocked` 且不创建 Run；等待中的任务可取消。Web、HTTP API 和 CLI 均支持。见 [任务依赖](docs/v2/19-Task-Dependencies.md) |
+| 长期记忆 | 任务验收时自动记录成果摘要；可手动添加和删除；后续开发任务、方案和审查会带入最近 8 条项目记忆，按项目隔离。见 [长期记忆](docs/v2/20-Long-Term-Memory.md) |
+| MCP 工具 | Claude Code 与 Codex 可通过按 Run 授权的只读 MCP 服务使用 `search_memories` 和 `list_project_tasks`；凭证随 Run 结束失效。见 [MCP 工具](docs/v2/21-MCP-Tools.md) |
+| 决策与审批 | 决策页汇总待确认方案、写入审批和待验收成果；写入前可要求审批，支持摘要校验、过期和权限拒绝审计 |
+| 定时任务 | 一次性、固定间隔和 Cron；可绑定项目 Agent 或执行器并固定配置版本；记录跳过原因和执行历史 |
+| 数据与恢复 | SQLite WAL、显式迁移、在线备份、独立目录恢复和检查模式；后台清理旧会话副本、历史和旧备份 |
+| 飞书入口 | 设置页管理飞书实例和话题绑定；私聊 `/bind <任务ID>`、话题内 `/status`、`/accept`、`/rework`；可发送审批和验收通知 |
+| Web 工作台 | 我的工作、团队、决策、项目、会话、定时任务、记忆和设置；本机认证、实时事件、键盘和窄屏布局 |
 
+2.0 当前处于发布准备阶段，真实飞书测试群验收和真实 Claude Code / Codex CLI 的 MCP 加载仍待实机验证。能力、验收状态和已知限制见 [M5 发布进度](docs/v2/16-M5-Core-Release-Progress.md)。
 
-v2 飞书入口还支持 `/status` 查看当前阶段、`/accept` 验收成果、`/rework <意见>` 返工；都只在已绑定话题内、且只对绑定该话题的所有者生效。
+<a id="windows-run"></a>
 
-新建任务没有显式指定执行器时，core 会按 `AGENTOS_RUNTIME_ROUTING` 选择：默认 `priority`，固定用 `AGENTOS_RUNTIME_PRIORITY` 里排在最前的可用执行器；设为 `load` 则在可用执行器里挑排队/运行任务最少的一个，负载相同再按优先级。显式选择、绑定 Agent 或继续已有会话时不受影响，也不会中途切换执行器。
+### Windows 与免终端启动
 
-新建任务时可以用 `dependsOn` 指定前置任务。前置任务全部验收完成后，等待中的任务才会自动入队；等待中的任务可以在工作台取消。Web 表单支持多选前置任务，CLI 使用 `--depends-on`。详见 [任务依赖](docs/v2/19-Task-Dependencies.md)。
+Windows 10/11 已适配，要求 Node.js 22.16+、Git for Windows，以及已安装并登录的 Claude Code / Codex CLI（原生 `.exe` 或 npm 生成的 `.cmd`）或 `DEEPSEEK_API_KEY`。
 
-任务验收后会自动把成果摘要写入项目长期记忆；后续任务、方案和审查会带入最近 8 条记忆。侧栏「记忆」页可以查看、手动添加和删除项目记忆。详见 [长期记忆](docs/v2/20-Long-Term-Memory.md)。
+```powershell
+pnpm start:v2 --allow D:\repos
+```
 
-Claude Code 与 Codex 运行时还会接入按 Run 授权的只读 MCP 工具桥，可用 `search_memories` 和 `list_project_tasks` 读取当前项目的记忆与任务列表；凭证随 Run 结束失效，不开放写操作或外部 MCP 服务器。详见 [MCP 工具](docs/v2/21-MCP-Tools.md)。
+默认数据目录为 `%LOCALAPPDATA%\agentos-v2`（其他平台为 `~/.local/share/agentos-v2`）。不想开终端时：
 
-## MVP 能力
+- 双击仓库根目录的 `启动工作台.cmd` 启动，`停止工作台.cmd` 停止；启动器会隐藏运行 Core、等待就绪并用默认浏览器打开工作台。
+- 或运行一次 `powershell -ExecutionPolicy Bypass -File scripts\install-workbench-shortcuts.ps1` 创建桌面快捷方式；加 `-Startup` 会同时加入启动文件夹。
+- 首次启动会弹出目录选择框，选择允许注册仓库的目录；`allow`、`port`、`dataDir`、`node` 保存在 `config/workbench.json`（示例见 `config/workbench.example.json`）。
+- 服务运行期间访问链接写入数据目录的 `access-url.txt`，日志写入 `workbench.log` / `workbench.err.log`。停止快捷方式通过已认证的本机接口关闭 Core。
+
+系统权限位、执行器启动、Git 补丁和快捷键实现的说明见 [Windows 运行说明](docs/v2/18-Windows-Support.md)。
+
+<a id="docs"></a>
+
+## 文档
+
+- [2.0 设计文档集](docs/v2/README.md)：PRD、架构、数据设计、API/事件协议、Plugin SDK、UX、硬件、迁移路线和 ADR
+- [M2 本机工作台](docs/v2/13-M2-Workbench.md) · [M3 本机协作](docs/v2/14-M3-Collaboration.md) · [M4 渠道与 API 验收](docs/v2/15-M4-Channels-and-API.md)
+- [M5 发布准备进度](docs/v2/16-M5-Core-Release-Progress.md)
+- [Windows 运行说明](docs/v2/18-Windows-Support.md)
+- [任务依赖](docs/v2/19-Task-Dependencies.md) · [长期记忆](docs/v2/20-Long-Term-Memory.md) · [MCP 工具](docs/v2/21-MCP-Tools.md)
+
+<a id="quick-start"></a>
+
+## 快速开始
+
+### 环境要求
+
+| 运行方式 | 需要 |
+|---|---|
+| 2.0 本机工作台 | Node.js 22.16+、pnpm 11.25、Git；至少一个可用执行器：Claude Code / Codex CLI（已登录）或 `DEEPSEEK_API_KEY`；飞书可选 |
+| 1.x 飞书模式 | Node.js 22.16+、pnpm、至少一个已登录的 Claude Code / Codex CLI、至少一个已启用机器人能力的飞书自建应用 |
+
+```bash
+pnpm install
+node --version
+pnpm --version
+```
+
+### 启动 2.0 本机工作台
+
+1. 准备至少一个 Git 仓库，并选中它的上级目录作为 `--allow` 授权目录。
+2. 如需使用 DeepSeek，在项目根目录 `.env` 中设置 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`）。
+3. 启动并打开终端打印的本机链接：
+
+```bash
+pnpm start:v2 --allow /path/to/repos
+# 可选：--data-dir /path/to/data --port 8765 --env-file /path/to/.env
+```
+
+4. 在工作台注册仓库，选择执行器或项目 Agent，创建任务并指定可读写文件；在「我的工作」或「决策」中审批、查看证据和验收。
+5. Windows 可直接使用 `pnpm start:v2 --allow D:\repos`，或按 [免终端启动](#windows-run) 使用快捷方式。
+
+`pnpm start:v2` 默认以源码模式运行；编译后也可用 `node dist/v2/start.js --allow /path/to/repos`。CLI 与 HTTP API 的完整说明见 [M4 渠道与 API](docs/v2/15-M4-Channels-and-API.md) 和 [M2 本机工作台](docs/v2/13-M2-Workbench.md)。
+
+<a id="feishu-mode"></a>
+
+## 飞书入口（1.x 兼容模式）
+
+1.x 通过飞书长连接接收消息，把一个飞书话题映射为一个可持续的 Agent 会话，在指定工作目录中调用 Claude Code 或 Codex，并用飞书卡片展示工具轨迹、耗时、上下文和结果。该模式仍保留在仓库中，数据结构与部分安全边界与 2.0 不同。
+
+### 飞书模式能力
 
 - 使用飞书 WebSocket 长连接接收消息，无需部署公网事件回调地址
 - 同时运行多个飞书 Bot，并为每个 Bot 配置角色、Skill、默认 CLI 和工作目录
@@ -71,16 +134,16 @@ Claude Code 与 Codex 运行时还会接入按 Run 授权的只读 MCP 工具桥
 - 通过卡片实时展示工具调用、耗时、token/上下文用量和长结果
 - 支持结构化需求澄清，用户可在卡片中逐项回答或采用推荐项
 - 支持本地 Spec/Tickets 或飞书云文档两种产品方案交付方式，并由发起人确认
-- Team Leader 可使用 `dispatch_task` 把任务真正派发给团队成员，结果自动回传
+- Team Leader 可使用 `dispatch_task` 把任务派发给团队成员，结果自动回传
 - 高危操作可通过 `request_approval` 暂停，等待发起人批准、拒绝或超时自动拒绝
 - 支持一次性、固定间隔和 Cron 定时任务，并保存执行记录
 - 支持从飞书命令、Agent 工具、本地 JSON 文件和 HTTP API 管理定时任务
 - 支持停止任务、切换工作目录、新建/恢复原生会话和原生上下文压缩
 - 会话、产品确认、审批、定时计划与运行记录保存在本地 JSON 文件中
 
-## 工作流
+### 飞书模式工作流
 
-### 单 Bot 任务
+单 Bot 任务：
 
 ```text
 用户在飞书 @Bot
@@ -94,7 +157,7 @@ Claude Code / Codex 在 Bot 的工作目录执行
 
 同一话题会沿用首次选定的 CLI、工作目录和原生会话。需要更换 CLI 时请新开话题；需要换一条原生历史会话时使用 `/resume`。
 
-### 产品到开发
+产品到开发：
 
 ```text
 用户 → CEO 助理
@@ -112,7 +175,7 @@ Claude Code / Codex 在 Bot 的工作目录执行
 
 团队派发不是靠 Bot 自由拼接消息完成的。Team Leader 调用结构化 `dispatch_task` 后，Agent OS 创建带一次性派发编号的协作消息、真实 `@` 目标 Bot，并保留原始任务发起人、工作目录和回传目标。
 
-### 高危操作审批
+高危操作审批：
 
 ```text
 Agent 准备执行高危操作
@@ -126,9 +189,7 @@ Agent OS 停止当前 CLI 进程并展示审批卡
 
 默认审批等待时间为 5 分钟，Agent 可在 60–3600 秒范围内指定等待时间。只有原任务发起人可以操作审批卡。
 
-### 定时任务
-
-定时任务可以交给团队中的任意已启用 Bot 执行，支持：
+定时任务支持：
 
 - `once`：指定 ISO 时间执行一次
 - `interval`：按固定毫秒间隔执行，最短 1 分钟、最长 24 小时
@@ -136,31 +197,7 @@ Agent OS 停止当前 CLI 进程并展示审批卡
 
 相同计划时间不会重复创建运行记录；上一轮仍在执行时，下一轮会标记为跳过。进程重启后，未结束的运行会标记为失败，已错过的一次性任务不会补跑。
 
-## 环境要求
-
-- Node.js 22.16+
-- pnpm 11.25.0
-- Claude Code 和/或 Codex CLI，已安装、完成登录并可从 `PATH` 调用
-- 至少一个已启用机器人能力的飞书自建应用
-
-```bash
-node --version
-pnpm --version
-claude --version
-codex --version
-```
-
-只使用一种 CLI 时，另一种可以不安装，但不要把 Bot 的 `defaultCli` 配置为不可用的 CLI。
-
-## 快速开始
-
-### 1. 安装依赖
-
-```bash
-pnpm install
-```
-
-### 2. 配置飞书应用
+### 配置飞书应用
 
 建议为每个长期团队角色创建一个独立的飞书自建应用，然后：
 
@@ -174,7 +211,7 @@ pnpm install
 
 <a id="bot-配置"></a>
 
-### 3. 配置 Bot
+### 配置 Bot（1.x）
 
 ```bash
 cp config/bots.example.json config/bots.json
@@ -232,7 +269,7 @@ cp config/bots.example.json config/bots.json
 2. `<workspace>/.claude/skills/<skill>/SKILL.md`
 3. 用户级 `.agents`、`.claude` 或 `.codex` Skills 目录
 
-### 4. 配置环境变量
+### 配置环境变量（1.x）
 
 在项目根目录创建 `.env`：
 
@@ -264,9 +301,9 @@ SCHEDULE_API_PORT=3101
 SCHEDULE_API_TOKEN=replace-with-a-long-random-token
 ```
 
-Claude Code 与 Codex 的模型、服务商和认证继续使用各自的用户级配置；Agent OS 不保存模型 API Key。
+Claude Code 与 Codex 的模型、服务商和认证继续使用各自的用户级配置；Agent OS 不保存模型 API Key。2.0 工作台另有 `DEEPSEEK_API_KEY` 等变量，见 `.env.example`。
 
-### 5. 启动
+### 启动与验证（1.x）
 
 ```bash
 # 开发模式：监听源码、.env 和 config/*.json
@@ -274,22 +311,17 @@ pnpm dev
 
 # 单次启动：适合进程管理器
 pnpm start:once
-```
 
-启动日志会显示已注册 Bot、Team Leader、CLI、工作目录和恢复的会话数量。
-
-### 6. 验证
-
-```bash
+# 运行自动测试与构建
 pnpm test
 pnpm build
 ```
 
-然后在飞书群中 `@` 任一 Bot，或发送 `/team` 检查团队是否全部就绪。
+启动日志会显示已注册 Bot、Team Leader、CLI、工作目录和恢复的会话数量。然后在飞书群中 `@` 任一 Bot，或发送 `/team` 检查团队是否全部就绪。
 
-## 飞书命令
+### 飞书命令
 
-命令可以直接发送给 Bot，也可以放在群聊 `@Bot` 后面。
+下表是 1.x 飞书模式的命令，可以直接发送给 Bot，也可以放在群聊 `@Bot` 后面。2.0 话题入口以本机办理为主，保留 `/bind`、`/status`、`/accept`、`/rework` 等命令。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -311,9 +343,9 @@ pnpm build
 | `/schedule delete <id>` | 删除定时任务 |
 | `/schedule run <id>` | 立即执行一次定时任务 |
 
-## 定时任务管理 API
+### 1.x 定时任务管理 API
 
-Agent OS 启动时同时启动本地 HTTP API，默认端口为 `3101`。如果设置了 `SCHEDULE_API_TOKEN`，请求需要携带 `x-api-token`。
+1.x 启动时同时启动本地 HTTP API，默认端口为 `3101`。如果设置了 `SCHEDULE_API_TOKEN`，请求需要携带 `x-api-token`。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -325,16 +357,38 @@ Agent OS 启动时同时启动本地 HTTP API，默认端口为 `3101`。如果�
 | `POST` | `/api/schedules/:id/run` | 立即执行 |
 | `GET` | `/api/schedules/:id/runs` | 查看运行记录 |
 
-`data/schedules.json` 也会被监听；外部工具修改该文件后，运行中的 Scheduler 会自动对新增、更新和删除做热同步。
+`data/schedules.json` 也会被监听；外部工具修改该文件后，运行中的 Scheduler 会自动对新增、更新和删除做热同步。2.0 的调度和 API 见 [M4 渠道与 API](docs/v2/15-M4-Channels-and-API.md)。
+
+<a id="data"></a>
 
 ## 数据与目录
+
+### 2.0 数据目录
+
+默认位于 `~/.local/share/agentos-v2`（Windows 为 `%LOCALAPPDATA%\agentos-v2`），可用 `--data-dir` 修改：
+
+```text
+agentos-v2/
+├── agentos.sqlite       # SQLite 数据库（WAL）
+├── worktrees/           # 每个会话的隔离 Git 副本
+├── deepseek-history/    # DeepSeek 对话历史
+├── runtime/             # 执行器临时目录
+├── backups/             # 数据库快照
+├── restores/            # 恢复到独立目录的副本
+├── access-url.txt       # 运行期间的本机访问链接，停止时删除
+└── workbench*.log       # 隐藏启动器日志
+```
+
+`config/workbench.json` 是免终端启动器的本地配置，`config/workbench.example.json` 是模板；两个文件都不在数据库里。2.0 的备份只包含数据库中的任务、配置和证据，项目源码、原生会话和凭证需另行保管。
+
+### 1.x 数据目录
 
 ```text
 agent-os/
 ├── config/
 │   ├── bots.example.json       # 可提交的 Bot 配置模板
 │   └── bots.json               # 本地配置，已忽略
-├── data/                       # 本地运行状态，已忽略
+├── data/                       # 1.x 本地运行状态，已忽略
 │   ├── sessions.json           # Agent OS 与原生 CLI 会话映射
 │   ├── product-spec-flows.json # 产品方案确认状态
 │   ├── approval-flows.json     # 高危操作审批状态
@@ -343,28 +397,35 @@ agent-os/
 │   ├── bot-identities.json     # 已启动 Bot 的身份缓存
 │   └── downloads/              # 飞书消息附件
 ├── src/
-│   ├── app/                    # 工作流、审批、协作与调度服务
+│   ├── app/                    # 1.x 工作流、审批、协作与调度服务
 │   ├── cli/                    # Claude Code / Codex 适配器与进程管理
-│   ├── core/                   # 领域模型和本地状态存储
+│   ├── core/                   # 1.x 领域模型和本地状态存储
 │   ├── im/                     # 飞书消息与卡片
-│   ├── mcp/                    # 暴露给 CLI 的 Agent OS 工具
-│   └── index.ts                # 应用入口与主编排
+│   ├── mcp/                    # 1.x 暴露给 CLI 的 Agent OS 工具
+│   ├── storage/                # 2.0 SQLite 数据库、迁移与备份
+│   ├── v2/                     # 2.0 工作台 Core、API 与 Web 资源
+│   └── index.ts                # 1.x 应用入口与主编排
 └── test/
 ```
 
 `/resume` 会读取当前工作目录对应的原生 CLI 历史：Claude Code 从用户配置目录读取会话文件，Codex 通过 `app-server` 查询。
 
+<a id="development"></a>
+
 ## 开发命令
 
 | 命令 | 用途 |
 | --- | --- |
-| `pnpm dev` | watch 模式启动 Agent OS |
+| `pnpm dev` | 1.x 飞书模式，watch 启动 |
 | `pnpm start` | 与 `pnpm dev` 相同 |
-| `pnpm start:once` | 启动一次，不监听源码变化 |
-| `pnpm test` | 运行 Node.js 测试 |
+| `pnpm start:once` | 1.x 飞书模式，单次启动 |
+| `pnpm start:v2` | 2.0 本机工作台，源码模式启动 |
+| `pnpm agentos:v2` | 2.0 本机 CLI（`--help` 查看命令） |
+| `pnpm storage:v2` | 2.0 数据迁移、备份、恢复和清理 |
+| `pnpm test` | 运行 Node.js 自动测试（当前 95 项） |
 | `pnpm build` | 使用 TypeScript 编译到 `dist/` |
 | `pnpm probe:cli` | 格式化标准输入中的 CLI JSONL 事件 |
-| `pnpm probe:tool` | 验证 Agent OS MCP 工具调用解析 |
+| `pnpm probe:tool` | 验证 1.x Agent OS MCP 工具调用解析 |
 
 ### 存储占用与清理
 
@@ -386,7 +447,19 @@ pnpm storage:v2 prune --source ~/.local/share/agentos-v2 \
 
 ## 安全边界
 
-- `.env`、`config/bots.json`、`data/`、`example-project/` 和日志文件默认不会提交到 Git。
+### 2.0 本机工作台
+
+- Core 只监听 `127.0.0.1`，使用启动时生成的本机访问码；API 和 WebSocket 需要 Bearer、登录 Cookie 或同源校验，状态写入校验请求来源。
+- 只有 `--allow` 目录内的 Git 仓库可注册；项目路径做 canonical realpath 校验，路径穿越、符号链接和未选定文件会被拒绝。
+- 执行器只接收选定的文本文件，运行在隔离副本；Claude Code 通过 `--tools ""` 禁用内置工具，只放行本次 Run 的 Agent OS 只读 MCP 工具；Codex 使用只读沙箱；Core 校验返回的结构化编辑后才写入隔离副本。
+- 写入审批、决策和拒绝审计都有持久记录；MCP 工具使用 Run 级临时凭证，只读且按项目隔离，Run 结束立即撤销。
+- 2.0 在 Windows 上不检查 POSIX 权限位（Windows 不维护这些权限位），数据目录保护依赖其继承的 NTFS ACL；请把 `--data-dir` 放在当前用户私有位置，不要使用共享或所有人可写的目录。
+- 数据目录中的 `access-url.txt` 在运行期间包含访问链接；不要把它同步到其他机器或公开位置。
+- 当前没有多用户权限模型；适合单机、单所有者、可信项目。
+
+### 1.x 飞书远程模式
+
+- `.env`、`config/bots.json`、`config/workbench.json`、`data/`、`example-project/` 和日志文件默认不会提交到 Git；凭证只放 `.env`。
 - 当前没有完整的用户或群聊白名单。`OWNER_OPEN_ID` 是协作消息的发起人兜底值，不是全局访问控制。
 - `/cd` 可以切换到 Agent OS 系统用户能够访问的目录。
 - Codex 在 macOS/Linux 使用 `--yolo`，Windows 使用 `--dangerously-bypass-approvals-and-sandbox`，可以直接修改文件和执行命令。
@@ -394,10 +467,22 @@ pnpm storage:v2 prune --source ~/.local/share/agentos-v2 \
 - 定时任务会在无人值守时执行 CLI。请限制目标工作目录、Bot 权限和任务内容。
 - 务必设置 `SCHEDULE_API_TOKEN`，并通过防火墙或反向代理限制定时任务 API；不要直接暴露到公网。
 - 飞书附件会写入本机，目前没有文件大小、数量、磁盘配额或自动清理限制。
-- 2.0 在 Windows 上不检查 POSIX 权限位（Windows 不维护这些权限位），数据目录保护依赖其继承的 NTFS ACL；请把 `--data-dir` 放在当前用户私有位置，不要使用共享或所有人可写的目录。
-- 建议使用低权限专用系统用户，并通过容器、虚拟机或独立开发机隔离可信边界。
+
+建议在两种模式下都使用低权限专用系统用户，并通过容器、虚拟机或独立开发机隔离可信边界。
 
 ## 当前限制
+
+### 2.0 本机工作台
+
+- 真实飞书测试群验收仍是 M4 发布门槛的剩余项；已有 2.0 飞书话题测试使用 SDK 事件样本和本地测试连接器。
+- 真实 Claude Code / Codex CLI 的 MCP 服务器加载和工具调用尚未实机验证；当前 MCP 只有 `search_memories` 与 `list_project_tasks` 两个只读工具，不开放写工具或外部 MCP 服务器，DeepSeek 不接 MCP。
+- 任务依赖只支持“全部前置任务验收后执行”，依赖在创建时固定，不能修改、做条件分支或可视化 DAG；团队任务创建和 Web 定时任务表单暂不暴露依赖字段。
+- 长期记忆按最近更新时间读取 8 条，不做向量检索或相关性排序；不支持编辑已有记忆，升级前的历史任务不回填。
+- 可视化工作流、数字办公室、硬件设备、桌面/移动原生端尚未实现；团队流程是固定的产品→开发→审查流程。
+- 数据库是单机单进程 SQLite；不提供多实例写入或分布式调度。当前没有生产级指标、告警和多用户权限模型。
+- 最近的 Web 交互（任务依赖表单、记忆页）未重新做浏览器端到端复跑，只完成了脚本语法检查。
+
+### 1.x 飞书模式
 
 - 没有完整的用户/群聊白名单、请求限流和生产级审计
 - 本地 JSON 存储不支持多进程、多实例并发写入
