@@ -13,6 +13,7 @@ import { realtime } from './realtime.js';
 import { CoreError, type Workbench } from './core.js';
 import { mcpToolSchemas } from './mcp.js';
 import { maxAgentSkills, skillBlob, skillName, skillSources } from './skills.js';
+import { workflowGraphSchema } from './workflows.js';
 
 const MAX_BODY = 48 * 1024;
 const id = z.uuid();
@@ -63,6 +64,14 @@ const Input = {
     z.object({ name: z.literal('search_memories'), arguments: mcpToolSchemas.search_memories }).strict(),
     z.object({ name: z.literal('list_project_tasks'), arguments: mcpToolSchemas.list_project_tasks }).strict(),
   ]),
+  workflow: z.object({
+    projectId: id, name: z.string().trim().min(1).max(80), graph: workflowGraphSchema,
+  }).strict(),
+  workflowVersion: z.object({ graph: workflowGraphSchema }).strict(),
+  workflowPublish: z.object({ versionNo: z.number().int().positive() }).strict(),
+  workflowAction: z.object({
+    command: z.enum(['approve', 'reject']), nodeKey: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+  }).strict(),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -153,7 +162,8 @@ function auditOperation(path: string): AuditOperation {
     switch (operation) {
       case 'login': case 'projects': case 'tasks': case 'approvals': case 'schedules':
       case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories': case 'mcp':
-        return operation === 'team-runs' ? 'teams' : operation;
+      case 'workflows': case 'workflow-runs':
+        return operation === 'team-runs' ? 'teams' : operation === 'workflow-runs' ? 'workflows' : operation;
     }
   }
   return 'workbench';
@@ -339,6 +349,51 @@ export async function listen(workbench: Workbench, port: number, options: Listen
           throw new CoreError(422, '事件游标、项目或分页参数无效');
         }
         send(response, 200, workbench.events(cursor, limit, projects));
+      } else if (method === 'GET' && path === '/api/v1/workflows') {
+        const projectId = new URL(request.url ?? '/', origin).searchParams.get('project');
+        if (projectId !== null && !id.safeParse(projectId).success) throw new CoreError(422, '项目 ID 无效');
+        send(response, 200, { workflows: workbench.listWorkflows(projectId) });
+      } else if (method === 'POST' && path === '/api/v1/workflows') {
+        const input = await body(request, Input.workflow);
+        send(response, 201, workbench.createWorkflow(input.projectId, input.name, input.graph));
+      } else if (method === 'GET' && path === '/api/v1/workflow-runs') {
+        const query = new URL(request.url ?? '/', origin).searchParams;
+        const projectId = query.get('project');
+        const workflowId = query.get('workflow');
+        if ([...query.keys()].some((key) => !['project', 'workflow'].includes(key)) ||
+          (projectId !== null && !id.safeParse(projectId).success) ||
+          (workflowId !== null && !id.safeParse(workflowId).success)) throw new CoreError(422, '工作流运行筛选无效');
+        send(response, 200, { runs: workbench.workflowRuns(projectId, workflowId) });
+      } else if (method === 'GET' && path.startsWith('/api/v1/workflow-runs/')) {
+        const runId = path.slice('/api/v1/workflow-runs/'.length);
+        if (!id.safeParse(runId).success) throw new CoreError(404, '找不到工作流运行');
+        send(response, 200, workbench.workflowRunDetail(runId));
+      } else if (method === 'POST' && path.startsWith('/api/v1/workflow-runs/')) {
+        const runId = path.slice('/api/v1/workflow-runs/'.length);
+        if (!id.safeParse(runId).success) throw new CoreError(404, '找不到工作流运行');
+        const action = await body(request, Input.workflowAction);
+        send(response, 200, workbench.workflowNodeAction(runId, action.nodeKey, action.command));
+      } else if (path.startsWith('/api/v1/workflows/')) {
+        const match = /^\/api\/v1\/workflows\/([0-9a-f-]+)(?:\/(versions|publish|run))?$/.exec(path);
+        if (!match || !id.safeParse(match[1]).success) throw new CoreError(404, '页面不存在');
+        const workflowId = match[1];
+        const sub = match[2];
+        if (method === 'GET' && !sub) {
+          send(response, 200, workbench.workflowDetail(workflowId));
+        } else if (method === 'POST' && sub === 'versions') {
+          const input = await body(request, Input.workflowVersion);
+          send(response, 201, workbench.createWorkflowVersion(workflowId, input.graph));
+        } else if (method === 'POST' && sub === 'publish') {
+          const input = await body(request, Input.workflowPublish);
+          send(response, 200, workbench.publishWorkflowVersion(workflowId, input.versionNo));
+        } else if (method === 'POST' && sub === 'run') {
+          const header = request.headers['idempotency-key'];
+          if (header !== undefined && (typeof header !== 'string' || !/^[\w-]{8,100}$/.test(header))) {
+            throw new CoreError(400, '缺少有效的提交编号');
+          }
+          const key = typeof header === 'string' ? header : randomUUID();
+          send(response, 202, workbench.runWorkflow(workflowId, key));
+        } else throw new CoreError(405, '请求方法不支持');
       } else if (method === 'GET' && path === '/api/v1/runtimes') {
         send(response, 200, { runtimes: workbench.info().runtimes });
       } else if (method === 'GET' && path === '/api/v1/teams') {

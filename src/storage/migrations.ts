@@ -491,6 +491,54 @@ const migrations = [
     archived_at INTEGER NOT NULL
   ) STRICT;
   `,
+  `
+  CREATE TABLE m9_workflows (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    name TEXT NOT NULL,
+    active_version_no INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX m9_workflows_by_project ON m9_workflows(project_id, updated_at DESC);
+
+  CREATE TABLE m9_workflow_versions (
+    id TEXT PRIMARY KEY NOT NULL,
+    workflow_id TEXT NOT NULL REFERENCES m9_workflows(id),
+    version_no INTEGER NOT NULL CHECK (version_no > 0),
+    graph_json TEXT NOT NULL CHECK (json_valid(graph_json)),
+    created_at INTEGER NOT NULL,
+    published_at INTEGER,
+    UNIQUE (workflow_id, version_no)
+  ) STRICT;
+
+  CREATE TABLE m9_workflow_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    workflow_id TEXT NOT NULL REFERENCES m9_workflows(id),
+    workflow_version_id TEXT NOT NULL REFERENCES m9_workflow_versions(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    state TEXT NOT NULL CHECK (state IN ('running','completed','failed')),
+    trigger_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    UNIQUE (workflow_version_id, trigger_key)
+  ) STRICT;
+  CREATE INDEX m9_workflow_runs_by_project ON m9_workflow_runs(project_id, created_at DESC);
+  CREATE INDEX m9_workflow_runs_by_state ON m9_workflow_runs(state, created_at);
+
+  CREATE TABLE m9_workflow_node_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    workflow_run_id TEXT NOT NULL REFERENCES m9_workflow_runs(id),
+    node_key TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending','waiting_approval','running','succeeded','failed','skipped','cancelled')),
+    task_id TEXT REFERENCES tasks(id),
+    error TEXT,
+    started_at INTEGER,
+    ended_at INTEGER,
+    UNIQUE (workflow_run_id, node_key)
+  ) STRICT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

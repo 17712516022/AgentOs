@@ -26,6 +26,7 @@
         <button class="nav-item" id="team-nav">团队</button>
         <button class="nav-item" id="decision-nav">决策</button>
         <button class="nav-item" id="outcome-nav">成果</button>
+        <button class="nav-item" id="workflow-nav">工作流</button>
         <button class="nav-item" id="project-nav">项目</button>
         <button class="nav-item" id="session-nav">会话</button>
         <button class="nav-item" id="schedule-nav">定时任务</button>
@@ -90,6 +91,25 @@
             <div id="outcome-pages" class="inline-actions"></div>
           </section>
         </div>
+      </section>
+      <section id="workflows" hidden aria-label="工作流">
+        <div class="workflow-layout">
+          <div>
+            <div class="section-head">
+              <h2>工作流</h2>
+              <button type="button" id="workflow-create" class="quiet">新建工作流</button>
+            </div>
+            <p class="field-note">版本化 DAG：Agent 节点创建普通任务，人工节点等待批准；多个分支可并行，全部前置完成后自动汇合。</p>
+            <p class="field-note" id="workflow-status" role="status"></p>
+            <div id="workflow-list"></div>
+          </div>
+          <div id="workflow-detail" aria-live="polite"></div>
+        </div>
+        <section class="workflow-runs-panel" aria-label="工作流运行记录">
+          <h2>运行记录</h2>
+          <p class="field-note">节点任务在「我的工作」中验收；人工审批节点在下方直接批准或拒绝。</p>
+          <div id="workflow-runs"></div>
+        </section>
       </section>
       <section id="teams" hidden aria-label="团队">
         <div class="project-grid">
@@ -364,6 +384,18 @@
       <p class="field-note">保留同一任务、隔离副本和历史执行记录。</p>
       <p id="rework-error" role="alert"></p>
       <footer><button type="button" class="quiet" data-close="rework-dialog">取消</button><button type="submit" class="primary">提交返工</button></footer>
+    </form>
+  </dialog>
+  <dialog id="workflow-dialog" aria-labelledby="workflow-dialog-title">
+    <form id="workflow-form">
+      <header><h2 id="workflow-dialog-title">新建工作流</h2><button type="button" class="quiet close" data-close="workflow-dialog">关闭</button></header>
+      <label id="workflow-name-label">名称<input name="name" maxlength="80" required></label>
+      <label id="workflow-project-label">项目<select id="workflow-project" name="projectId" required></select></label>
+      <p class="field-note">节点 key 仅限小写字母、数字、<code>-</code> 和 <code>_</code>；前置节点用逗号分隔。保存会新增草稿版本，发布后才能运行。</p>
+      <div id="workflow-nodes"></div>
+      <button type="button" id="workflow-add-node" class="quiet">添加节点</button>
+      <p id="workflow-error" role="alert"></p>
+      <footer><button type="button" class="quiet" data-close="workflow-dialog">取消</button><button type="submit" class="primary">保存版本</button></footer>
     </form>
   </dialog>
 </body>

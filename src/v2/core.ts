@@ -14,6 +14,7 @@ import { orderRuntimes, selectRuntime, type RuntimeRouting } from './routing.js'
 import { LocalScheduler, type ScheduleTemplate, type TaskInput } from './scheduler.js';
 import { maxAgentSkills, projectSkillCatalog, readProjectSkill, sameSkill, skillRef, type AgentSkill, type AgentSkillRef } from './skills.js';
 import { applyEdits, authorizeRepo, collectFiles, committedFiles, defaultProjectName, realpath, validatePaths, validateEdits, within, worktree, type Evidence } from './workspace.js';
+import { parseWorkflowGraph, type WorkflowAgentNode, type WorkflowGraph, type WorkflowNode } from './workflows.js';
 
 type Project = StorageRows['projects'];
 type Task = StorageRows['tasks'];
@@ -21,6 +22,20 @@ type SessionSummary = Pick<StorageRows['sessions'], 'id' | 'project_id' | 'runti
   { title: string; last_task_id: string; last_task_state: StorageRows['tasks']['state']; agent: string | null };
 type Run = StorageRows['task_runs'];
 interface PendingRun extends Run { instruction: string; stop_requested: number }
+interface WorkflowSummaryRow {
+  id: string; projectId: string; projectName: string; name: string; activeVersionNo: number | null;
+  latestVersionNo: number | null; createdAt: number; updatedAt: number;
+}
+interface WorkflowRunRow {
+  id: string; workflow_id: string; workflow_version_id: string; project_id: string;
+  state: 'running' | 'completed' | 'failed'; trigger_key: string; created_at: number;
+  started_at: number; ended_at: number | null;
+}
+type WorkflowNodeState = 'pending' | 'waiting_approval' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+interface WorkflowNodeRunRow {
+  id: string; workflow_run_id: string; node_key: string; state: WorkflowNodeState; task_id: string | null;
+  error: string | null; started_at: number | null; ended_at: number | null;
+}
 interface RecordedRun extends PendingRun {
   evidence_json: string | null;
   error: string | null;
@@ -1066,6 +1081,221 @@ export class Workbench {
     return { items, nextOffset: rows.length > pageSize ? offset + pageSize : null };
   }
 
+  private validatedWorkflowGraph(projectId: string, input: unknown) {
+    let graph: WorkflowGraph;
+    try { graph = parseWorkflowGraph(input); }
+    catch (error) { throw error instanceof CoreError ? error : new CoreError(422, (error as Error).message); }
+    for (const node of graph.nodes) {
+      if (node.type !== 'agent') continue;
+      try { node.paths = validatePaths(node.paths); }
+      catch (error) { throw error instanceof CoreError ? error : new CoreError(422, '节点 ' + node.key + '：' + (error as Error).message); }
+      if (node.runtimeId) this.runtimeFor(node.runtimeId);
+      if (node.agent) {
+        const agent = this.agents.revision(node.agent, projectId);
+        if (agent.role !== 'developer') throw new CoreError(422, 'Agent 节点只能绑定项目开发 Agent', 'agent_scope');
+        if (node.runtimeId && node.runtimeId !== agent.runtimeId) throw new CoreError(422, '节点 Runtime 与 Agent 绑定不一致');
+      }
+    }
+    return graph;
+  }
+
+  private workflowSummaryRow(id: string) {
+    const row = this.db.prepare(`
+      SELECT w.id, w.project_id AS projectId, p.name AS projectName, w.name, w.active_version_no AS activeVersionNo,
+        (SELECT MAX(version_no) FROM m9_workflow_versions WHERE workflow_id=w.id) AS latestVersionNo,
+        w.created_at AS createdAt, w.updated_at AS updatedAt
+      FROM m9_workflows w JOIN projects p ON p.id=w.project_id WHERE w.id=?
+    `).get(id) as unknown as WorkflowSummaryRow | undefined;
+    if (!row) throw new CoreError(404, '工作流不存在');
+    return row;
+  }
+
+  listWorkflows(projectId: string | null = null) {
+    return this.db.prepare(`
+      SELECT w.id, w.project_id AS projectId, p.name AS projectName, w.name, w.active_version_no AS activeVersionNo,
+        (SELECT MAX(version_no) FROM m9_workflow_versions WHERE workflow_id=w.id) AS latestVersionNo,
+        w.created_at AS createdAt, w.updated_at AS updatedAt
+      FROM m9_workflows w JOIN projects p ON p.id=w.project_id
+      WHERE (? IS NULL OR w.project_id=?)
+      ORDER BY w.updated_at DESC, w.id DESC LIMIT 200
+    `).all(projectId, projectId) as unknown as WorkflowSummaryRow[];
+  }
+
+  workflowDetail(id: string) {
+    const workflow = this.workflowSummaryRow(id);
+    const rows = this.db.prepare(`
+      SELECT id, version_no AS versionNo, graph_json, created_at AS createdAt, published_at AS publishedAt
+      FROM m9_workflow_versions WHERE workflow_id=? ORDER BY version_no DESC
+    `).all(id) as { id: string; versionNo: number; graph_json: string; createdAt: number; publishedAt: number | null }[];
+    return { workflow, versions: rows.map(({ graph_json, ...version }) => ({
+      ...version, graph: JSON.parse(graph_json) as WorkflowGraph,
+    })) };
+  }
+
+  createWorkflow(projectId: string, name: string, graphInput: unknown) {
+    const project = this.repo.get('projects', projectId);
+    if (!project || project.status !== 'active') throw new CoreError(404, '项目不存在或已归档');
+    const cleanName = name.trim();
+    if (!cleanName) throw new CoreError(422, '工作流名称不能为空');
+    const graph = this.validatedWorkflowGraph(projectId, graphInput);
+    const id = randomUUID();
+    const now = this.now();
+    this.storage.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO m9_workflows (id, project_id, name, active_version_no, created_at, updated_at)
+        VALUES (?, ?, ?, NULL, ?, ?)
+      `).run(id, projectId, cleanName, now, now);
+      this.db.prepare(`
+        INSERT INTO m9_workflow_versions (id, workflow_id, version_no, graph_json, created_at, published_at)
+        VALUES (?, ?, 1, ?, ?, NULL)
+      `).run(randomUUID(), id, JSON.stringify(graph), now);
+      this.event('workflow.created', { project_id: projectId });
+    });
+    return { id, versionNo: 1 };
+  }
+
+  createWorkflowVersion(workflowId: string, graphInput: unknown) {
+    const workflow = this.workflowSummaryRow(workflowId);
+    const graph = this.validatedWorkflowGraph(workflow.projectId, graphInput);
+    return this.storage.transaction(() => {
+      const latest = Number((this.db.prepare(
+        'SELECT COALESCE(MAX(version_no), 0) AS n FROM m9_workflow_versions WHERE workflow_id=?',
+      ).get(workflowId) as { n: number }).n);
+      const versionNo = latest + 1;
+      const now = this.now();
+      this.db.prepare(`
+        INSERT INTO m9_workflow_versions (id, workflow_id, version_no, graph_json, created_at, published_at)
+        VALUES (?, ?, ?, ?, ?, NULL)
+      `).run(randomUUID(), workflowId, versionNo, JSON.stringify(graph), now);
+      this.db.prepare('UPDATE m9_workflows SET updated_at=? WHERE id=?').run(now, workflowId);
+      this.event('workflow.version_created', { project_id: workflow.projectId });
+      return { id: workflowId, versionNo };
+    });
+  }
+
+  publishWorkflowVersion(workflowId: string, versionNo: number) {
+    const workflow = this.workflowSummaryRow(workflowId);
+    const version = this.db.prepare(
+      'SELECT id, graph_json FROM m9_workflow_versions WHERE workflow_id=? AND version_no=?',
+    ).get(workflowId, versionNo) as { id: string; graph_json: string } | undefined;
+    if (!version) throw new CoreError(404, '工作流版本不存在');
+    this.validatedWorkflowGraph(workflow.projectId, JSON.parse(version.graph_json));
+    const now = this.now();
+    this.storage.transaction(() => {
+      this.db.prepare('UPDATE m9_workflow_versions SET published_at=COALESCE(published_at, ?) WHERE id=?').run(now, version.id);
+      this.db.prepare('UPDATE m9_workflows SET active_version_no=?, updated_at=? WHERE id=?').run(versionNo, now, workflowId);
+      this.event('workflow.published', { project_id: workflow.projectId });
+    });
+    return this.workflowSummaryRow(workflowId);
+  }
+
+  runWorkflow(workflowId: string, triggerKey: string) {
+    if (!triggerKey.trim()) throw new CoreError(422, '缺少工作流触发编号');
+    const workflow = this.workflowSummaryRow(workflowId);
+    if (workflow.activeVersionNo === null) throw new CoreError(409, '工作流尚未发布可运行版本');
+    const version = this.db.prepare(
+      'SELECT id, version_no, graph_json FROM m9_workflow_versions WHERE workflow_id=? AND version_no=?',
+    ).get(workflowId, workflow.activeVersionNo) as { id: string; version_no: number; graph_json: string } | undefined;
+    if (!version) throw new CoreError(409, '工作流的当前版本不存在');
+    const existing = this.db.prepare(
+      'SELECT id FROM m9_workflow_runs WHERE workflow_version_id=? AND trigger_key=?',
+    ).get(version.id, triggerKey) as { id: string } | undefined;
+    if (existing) return { id: existing.id };
+    const graph = parseWorkflowGraph(JSON.parse(version.graph_json));
+    const runId = randomUUID();
+    const now = this.now();
+    this.storage.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO m9_workflow_runs
+          (id, workflow_id, workflow_version_id, project_id, state, trigger_key, created_at, started_at, ended_at)
+        VALUES (?, ?, ?, ?, 'running', ?, ?, ?, NULL)
+      `).run(runId, workflowId, version.id, workflow.projectId, triggerKey, now, now);
+      const insertNode = this.db.prepare(`
+        INSERT INTO m9_workflow_node_runs (id, workflow_run_id, node_key, state) VALUES (?, ?, ?, 'pending')
+      `);
+      for (const node of graph.nodes) insertNode.run(randomUUID(), runId, node.key);
+      this.event('workflow.started', { project_id: workflow.projectId });
+    });
+    this.advanceWorkflows();
+    this.kick();
+    return { id: runId };
+  }
+
+  workflowRuns(projectId: string | null = null, workflowId: string | null = null) {
+    const rows = this.db.prepare(`
+      SELECT r.*, w.name AS workflow_name, p.name AS project_name, v.version_no, v.graph_json
+      FROM m9_workflow_runs r JOIN m9_workflows w ON w.id=r.workflow_id
+      JOIN projects p ON p.id=r.project_id JOIN m9_workflow_versions v ON v.id=r.workflow_version_id
+      WHERE (? IS NULL OR r.project_id=?) AND (? IS NULL OR r.workflow_id=?)
+      ORDER BY r.created_at DESC, r.id DESC LIMIT 40
+    `).all(projectId, projectId, workflowId, workflowId) as unknown as (WorkflowRunRow & {
+      workflow_name: string; project_name: string; version_no: number; graph_json: string;
+    })[];
+    return rows.map((row) => this.decorateWorkflowRun(row));
+  }
+
+  workflowRunDetail(id: string) {
+    const row = this.db.prepare(`
+      SELECT r.*, w.name AS workflow_name, p.name AS project_name, v.version_no, v.graph_json
+      FROM m9_workflow_runs r JOIN m9_workflows w ON w.id=r.workflow_id
+      JOIN projects p ON p.id=r.project_id JOIN m9_workflow_versions v ON v.id=r.workflow_version_id
+      WHERE r.id=?
+    `).get(id) as unknown as (WorkflowRunRow & {
+      workflow_name: string; project_name: string; version_no: number; graph_json: string;
+    }) | undefined;
+    if (!row) throw new CoreError(404, '工作流运行不存在');
+    return this.decorateWorkflowRun(row);
+  }
+
+  private decorateWorkflowRun(row: WorkflowRunRow & { workflow_name: string; project_name: string; version_no: number; graph_json: string }) {
+    const graph = JSON.parse(row.graph_json) as WorkflowGraph;
+    const defs = new Map(graph.nodes.map((node) => [node.key, node]));
+    const nodes = this.db.prepare(`
+      SELECT n.*, t.state AS task_state, t.title AS task_title
+      FROM m9_workflow_node_runs n LEFT JOIN tasks t ON t.id=n.task_id
+      WHERE n.workflow_run_id=? ORDER BY n.rowid
+    `).all(row.id) as unknown as (WorkflowNodeRunRow & { task_state: string | null; task_title: string | null })[];
+    return {
+      id: row.id, workflowId: row.workflow_id, workflowName: row.workflow_name,
+      projectId: row.project_id, projectName: row.project_name, versionId: row.workflow_version_id,
+      versionNo: row.version_no, state: row.state, createdAt: row.created_at,
+      startedAt: row.started_at, endedAt: row.ended_at,
+      nodes: nodes.map((node) => ({
+        key: node.node_key, type: defs.get(node.node_key)?.type ?? 'unknown',
+        title: defs.get(node.node_key)?.title ?? node.node_key, state: node.state,
+        taskId: node.task_id, taskState: node.task_state, taskTitle: node.task_title,
+        error: node.error, startedAt: node.started_at, endedAt: node.ended_at,
+      })),
+    };
+  }
+
+  workflowNodeAction(runId: string, nodeKey: string, command: 'approve' | 'reject') {
+    this.storage.transaction(() => {
+      const run = this.db.prepare('SELECT * FROM m9_workflow_runs WHERE id=?').get(runId) as unknown as WorkflowRunRow | undefined;
+      if (!run) throw new CoreError(404, '工作流运行不存在');
+      if (run.state !== 'running') throw new CoreError(409, '工作流不在运行中，不能处理审批');
+      const node = this.db.prepare(
+        'SELECT * FROM m9_workflow_node_runs WHERE workflow_run_id=? AND node_key=?',
+      ).get(runId, nodeKey) as unknown as WorkflowNodeRunRow | undefined;
+      if (!node) throw new CoreError(404, '工作流节点不存在');
+      if (node.state !== 'waiting_approval') throw new CoreError(409, '该节点当前不在等待审批');
+      const version = this.db.prepare('SELECT graph_json FROM m9_workflow_versions WHERE id=?').get(run.workflow_version_id) as { graph_json: string };
+      const def = parseWorkflowGraph(JSON.parse(version.graph_json)).nodes.find((item) => item.key === nodeKey);
+      if (!def || def.type !== 'approval') throw new CoreError(409, '该节点不是人工审批节点');
+      const now = this.now();
+      if (command === 'approve') {
+        this.db.prepare("UPDATE m9_workflow_node_runs SET state='succeeded', ended_at=? WHERE id=?").run(now, node.id);
+        this.event('workflow.node_completed', { project_id: run.project_id });
+      } else {
+        this.event('workflow.node_rejected', { project_id: run.project_id });
+        this.failWorkflowNode(run, node, def, '人工审批被拒绝', now);
+      }
+    });
+    this.advanceWorkflows();
+    this.kick();
+    return this.workflowRunDetail(runId);
+  }
+
   runPatch(taskId: string, runId: string) {
     const row = this.db.prepare(`
       SELECT d.evidence_json FROM task_runs r JOIN m2_runs d ON d.run_id=r.id
@@ -1468,10 +1698,125 @@ export class Workbench {
     this.timer.unref();
   }
 
+  private advanceWorkflows() {
+    if (this.inspection || this.stopping) return;
+    const ids = this.db.prepare(`
+      SELECT r.id FROM m9_workflow_runs r WHERE r.state='running' OR (
+        r.state='failed' AND EXISTS (
+          SELECT 1 FROM m9_workflow_node_runs n WHERE n.workflow_run_id=r.id AND n.state='running'
+        )
+      )
+    `).all() as { id: string }[];
+    for (const { id } of ids) {
+      try { this.storage.transaction(() => this.advanceWorkflow(id)); }
+      catch (error) { console.error('工作流推进失败', error); }
+    }
+  }
+
+  private advanceWorkflow(runId: string) {
+    const run = this.db.prepare('SELECT * FROM m9_workflow_runs WHERE id=?').get(runId) as unknown as WorkflowRunRow | undefined;
+    if (!run || !['running', 'failed'].includes(run.state)) return;
+    const version = this.db.prepare('SELECT graph_json FROM m9_workflow_versions WHERE id=?')
+      .get(run.workflow_version_id) as { graph_json: string };
+    const graph = parseWorkflowGraph(JSON.parse(version.graph_json));
+    const definitions = new Map(graph.nodes.map((node) => [node.key, node]));
+    const now = this.now();
+    const nodes = () => this.db.prepare(
+      'SELECT * FROM m9_workflow_node_runs WHERE workflow_run_id=? ORDER BY rowid',
+    ).all(runId) as unknown as WorkflowNodeRunRow[];
+    for (const node of nodes()) {
+      if (node.state !== 'running' || !node.task_id) continue;
+      const definition = definitions.get(node.node_key);
+      if (!definition) continue;
+      const task = this.db.prepare('SELECT state FROM tasks WHERE id=?').get(node.task_id) as { state: string } | undefined;
+      if (!task) { this.failWorkflowNode(run, node, definition, '节点任务不存在', now); continue; }
+      if (task.state === 'completed') {
+        this.db.prepare("UPDATE m9_workflow_node_runs SET state='succeeded', ended_at=? WHERE id=?").run(now, node.id);
+        this.event('workflow.node_completed', { project_id: run.project_id });
+      } else if (['failed', 'cancelled', 'blocked', 'interrupted'].includes(task.state)) {
+        this.failWorkflowNode(run, node, definition, '子任务状态：' + task.state, now);
+      }
+    }
+    const runState = () => (this.db.prepare('SELECT state FROM m9_workflow_runs WHERE id=?')
+      .get(runId) as { state: string }).state;
+    if (runState() !== 'running') return;
+    const byKey = new Map(nodes().map((node) => [node.node_key, node]));
+    for (const definition of graph.nodes) {
+      const node = byKey.get(definition.key);
+      if (!node || node.state !== 'pending') continue;
+      if (!definition.dependsOn.every((dependency) => ['succeeded', 'skipped']
+        .includes(byKey.get(dependency)?.state ?? ''))) continue;
+      if (runState() !== 'running') break;
+      if (definition.type === 'approval') {
+        this.db.prepare("UPDATE m9_workflow_node_runs SET state='waiting_approval', started_at=? WHERE id=?").run(now, node.id);
+        this.event('workflow.approval_requested', { project_id: run.project_id });
+        byKey.set(definition.key, { ...node, state: 'waiting_approval', started_at: now });
+      } else {
+        this.startWorkflowAgentNode(run, node, definition, now);
+        byKey.set(definition.key, { ...node, state: 'running', started_at: now });
+      }
+    }
+    if (runState() !== 'running') return;
+    const after = nodes();
+    if (!after.every((node) => ['succeeded', 'skipped', 'failed', 'cancelled'].includes(node.state))) return;
+    if (after.some((node) => node.state === 'failed')) {
+      this.db.prepare("UPDATE m9_workflow_runs SET state='failed', ended_at=? WHERE id=?").run(now, runId);
+      this.event('workflow.failed', { project_id: run.project_id });
+    } else {
+      this.db.prepare("UPDATE m9_workflow_runs SET state='completed', ended_at=? WHERE id=?").run(now, runId);
+      this.event('workflow.completed', { project_id: run.project_id });
+    }
+  }
+
+  private startWorkflowAgentNode(run: WorkflowRunRow, node: WorkflowNodeRunRow, definition: WorkflowAgentNode, now: number) {
+    this.db.exec('SAVEPOINT workflow_node_start');
+    try {
+      const pinned = definition.agent ? this.agents.revision(definition.agent, run.project_id) : undefined;
+      const taskId = this.enqueue({
+        projectId: run.project_id, title: definition.title, description: definition.description,
+        paths: definition.paths, acceptance: definition.acceptance ?? '', runtimeId: definition.runtimeId,
+        agent: definition.agent, requireApproval: definition.requireApproval,
+      }, 'workflow:' + run.id + ':' + definition.key, pinned);
+      this.db.prepare("UPDATE m9_workflow_node_runs SET state='running', task_id=?, started_at=?, error=NULL WHERE id=?")
+        .run(taskId, now, node.id);
+      this.event('workflow.node_started', { project_id: run.project_id });
+      this.db.exec('RELEASE workflow_node_start');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK TO workflow_node_start');
+        this.db.exec('RELEASE workflow_node_start');
+      } catch { /* The outer transaction still rolls back if the savepoint is gone. */ }
+      this.failWorkflowNode(run, node, definition,
+        error instanceof Error ? error.message.slice(0, 500) : '无法启动节点任务', now);
+    }
+  }
+
+  private failWorkflowNode(run: WorkflowRunRow, node: WorkflowNodeRunRow, definition: WorkflowNode, error: string, now: number) {
+    const message = error.slice(0, 500);
+    const current = this.db.prepare('SELECT state FROM m9_workflow_runs WHERE id=?').get(run.id) as { state: string } | undefined;
+    const runState = current?.state ?? run.state;
+    this.event('workflow.node_failed', { project_id: run.project_id });
+    if (runState === 'running' && definition.onError === 'skip') {
+      this.db.prepare("UPDATE m9_workflow_node_runs SET state='skipped', error=?, ended_at=? WHERE id=?")
+        .run(message, now, node.id);
+      this.event('workflow.node_skipped', { project_id: run.project_id });
+      return;
+    }
+    this.db.prepare("UPDATE m9_workflow_node_runs SET state='failed', error=?, ended_at=? WHERE id=?")
+      .run(message, now, node.id);
+    if (runState === 'running') {
+      this.db.prepare("UPDATE m9_workflow_runs SET state='failed', ended_at=? WHERE id=?").run(now, run.id);
+      this.db.prepare("UPDATE m9_workflow_node_runs SET state='cancelled', ended_at=? WHERE workflow_run_id=? AND state IN ('pending','waiting_approval')")
+        .run(now, run.id);
+      this.event('workflow.failed', { project_id: run.project_id });
+    }
+  }
+
   tick(restarting = false) {
     if (this.inspection) return;
     this.expireApprovals();
     this.scheduler.tick(this.now(), restarting);
+    this.advanceWorkflows();
     this.deliver();
     this.kick();
   }
@@ -1541,6 +1886,7 @@ export class Workbench {
       }
     });
     if (abortId) this.active.get(abortId)?.abort.abort(new Error('已请求停止'));
+    this.advanceWorkflows();
     this.kick();
     return { id };
   }

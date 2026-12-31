@@ -1,7 +1,8 @@
 'use strict';
 const byId = (id) => document.getElementById(id);
 const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
-  memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0 };
+  memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0,
+  workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -23,6 +24,11 @@ const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating
   'task.dependency_blocked': '等待前置任务', 'task.dependencies_ready': '前置任务完成，开始排队',
   'task.cancelled': '任务已取消',
   'task.archived': '成果已归档', 'task.unarchived': '取消成果归档',
+  'workflow.created': '创建工作流', 'workflow.version_created': '保存工作流草稿', 'workflow.published': '发布工作流版本',
+  'workflow.started': '工作流开始', 'workflow.node_started': '工作流节点开始', 'workflow.approval_requested': '工作流等待人工审批',
+  'workflow.node_rejected': '人工审批被拒绝', 'workflow.node_completed': '工作流节点完成',
+  'workflow.node_failed': '工作流节点失败', 'workflow.node_skipped': '工作流节点已跳过',
+  'workflow.completed': '工作流完成', 'workflow.failed': '工作流失败',
   'memory.created': '新增记忆', 'memory.deleted': '删除记忆', 'memory.recorded': '已记录长期记忆' };
 
 function el(tag, text, className) {
@@ -73,6 +79,7 @@ function show(view) {
     ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
     ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
     ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
+    ['workflows', 'workflow-nav', '工作流', '用版本化 DAG 编排并行 Agent 任务和人工审批节点。'],
     ['projects', 'project-nav', '项目', '管理工作台可以使用的本地 Git 仓库。'],
     ['sessions', 'session-nav', '会话', '查看各项目的执行上下文，并从已有会话继续。'],
     ['settings', 'settings-nav', '设置', '管理项目 Agent、飞书话题与数据备份，查看本机执行器。'],
@@ -91,7 +98,7 @@ function show(view) {
   const detail = byId('detail');
   const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -309,6 +316,370 @@ function resetOutcomePage() {
   state.outcomeOffset = 0;
   state.outcomePrevious = [];
   loadOutcomePage(true);
+}
+const workflowNodeLabels = { pending: '等待', waiting_approval: '等待审批', running: '运行中', succeeded: '已完成',
+  failed: '失败', skipped: '已跳过', cancelled: '已取消' };
+const workflowRunLabels = { running: '运行中', completed: '已完成', failed: '失败' };
+function workflowDepths(graph) {
+  const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
+  const memo = new Map();
+  const depthOf = (key, seen) => {
+    if (memo.has(key)) return memo.get(key);
+    if (seen.has(key)) return 0;
+    const node = byKey.get(key);
+    if (!node) return 0;
+    seen.add(key);
+    let depth = 0;
+    for (const dependency of node.dependsOn ?? []) depth = Math.max(depth, depthOf(dependency, new Set(seen)) + 1);
+    memo.set(key, depth);
+    return depth;
+  };
+  const levels = [];
+  for (const node of graph.nodes) {
+    const depth = depthOf(node.key, new Set());
+    (levels[depth] ??= []).push(node);
+  }
+  return levels.filter(Boolean);
+}
+function renderWorkflowGraph(container, graph, run) {
+  container.replaceChildren();
+  if (!graph) {
+    container.append(el('p', '尚未保存流程图。', 'empty'));
+    return;
+  }
+  const states = new Map((run?.nodes ?? []).map((node) => [node.key, node]));
+  const flow = el('div', undefined, 'workflow-flow');
+  workflowDepths(graph).forEach((nodes, index) => {
+    if (index) flow.append(el('div', '→', 'workflow-arrow'));
+    const level = el('div', undefined, 'workflow-level');
+    for (const node of nodes) {
+      const stateNode = states.get(node.key);
+      const card = el('article', undefined, 'workflow-node');
+      card.dataset.workflowNodeKey = node.key;
+      const status = stateNode ? workflowNodeLabel(stateNode.state) : node.type === 'approval' ? '人工审批' : 'Agent';
+      card.append(el('strong', node.title), el('span', status, 'state ' + (stateNode?.state ?? node.type)),
+        el('span', node.key + ' · ' + (node.type === 'approval' ? '人工审批节点' : 'Agent 任务节点'), 'field-note'));
+      if (node.dependsOn?.length) card.append(el('span', '前置：' + node.dependsOn.join('、'), 'row-meta'));
+      if (node.type === 'agent') {
+        card.append(el('span', '文件：' + node.paths.join('、'), 'row-meta'));
+        if (node.requireApproval) card.append(el('span', '写入前需要审批', 'field-note'));
+      } else if (node.description) card.append(el('span', node.description, 'field-note'));
+      if (stateNode?.taskState) card.append(el('span', '子任务：' + (labels[stateNode.taskState] ?? stateNode.taskState), 'field-note'));
+      if (stateNode?.error) card.append(el('span', stateNode.error, 'field-note'));
+      if (stateNode?.taskId) card.append(button('打开任务', () => selectTask(stateNode.taskId), 'quiet'));
+      level.append(card);
+    }
+    flow.append(level);
+  });
+  container.append(flow);
+}
+function workflowNodeLabel(value) {
+  return workflowNodeLabels[value] ?? value;
+}
+function renderWorkflowList() {
+  const root = byId('workflow-list');
+  root.replaceChildren();
+  byId('workflow-create').disabled = Boolean(state.overview?.inspection) || !(state.overview?.projects?.length);
+  if (!state.workflows.length) {
+    root.append(el('p', '还没有工作流。新建一个 DAG，把 Agent 任务和人工审批串起来。', 'empty'));
+    return;
+  }
+  for (const workflow of state.workflows) {
+    const row = button(undefined, () => selectWorkflow(workflow.id), 'row');
+    row.dataset.workflowId = workflow.id;
+    if (state.workflowId === workflow.id) row.setAttribute('aria-current', 'true');
+    row.append(el('strong', workflow.name),
+      el('span', workflow.activeVersionNo ? '已发布 v' + workflow.activeVersionNo : '未发布', 'state ' + (workflow.activeVersionNo ? 'completed' : 'draft')),
+      el('span', [workflow.projectName, '最新 v' + workflow.latestVersionNo,
+        '更新 ' + new Date(workflow.updatedAt).toLocaleString()].join(' · '), 'row-meta'));
+    root.append(row);
+  }
+}
+function renderWorkflowDetail() {
+  const root = byId('workflow-detail');
+  root.replaceChildren();
+  if (!state.workflow) {
+    root.append(el('p', '选择或新建一个工作流，查看版本和流程图。', 'empty'));
+    return;
+  }
+  const workflow = state.workflow;
+  const versions = state.workflowVersions ?? [];
+  const latest = versions[0];
+  const active = versions.find((version) => version.versionNo === workflow.activeVersionNo);
+  const writable = !state.overview?.inspection;
+  const panel = el('section', undefined, 'detail');
+  panel.append(el('h2', workflow.name));
+  const status = el('div', undefined, 'status-line');
+  status.append(el('span', active ? '当前发布 v' + active.versionNo : '尚未发布', 'state ' + (active ? 'completed' : 'draft')),
+    el('span', workflow.projectName, 'field-note'));
+  panel.append(status);
+  panel.append(el('p', '工作流只调度普通任务和人工审批；不会绕过任务的写入审批或验收。', 'field-note'));
+  const actions = el('div', undefined, 'actions');
+  const edit = button('编辑为新版本', () => openWorkflowEditor(workflow), 'quiet');
+  edit.disabled = !writable;
+  const run = button('运行当前版本', (event) => runWorkflow(workflow.id, event.currentTarget), 'primary');
+  run.disabled = !writable || !active;
+  actions.append(edit, run);
+  panel.append(actions);
+  const versionSection = el('section');
+  versionSection.append(el('h3', '版本'));
+  for (const version of versions) {
+    const row = el('div', undefined, 'workflow-version-row');
+    row.append(el('strong', 'v' + version.versionNo),
+      el('span', version.versionNo === workflow.activeVersionNo ? '当前发布' : version.publishedAt ? '已发布过' : '草稿', 'field-note'));
+    if (version.publishedAt) row.append(el('span', '发布 ' + new Date(version.publishedAt).toLocaleString(), 'field-note'));
+    if (version.versionNo !== workflow.activeVersionNo) {
+      const publish = button('发布 v' + version.versionNo, (event) => publishWorkflow(workflow.id, version.versionNo, event.currentTarget), 'quiet');
+      publish.disabled = Boolean(state.overview?.inspection);
+      row.append(publish);
+    }
+    versionSection.append(row);
+  }
+  panel.append(versionSection);
+  const graphSection = el('section');
+  graphSection.append(el('h3', '流程图' + (latest ? ' · 最新 v' + latest.versionNo : '')));
+  if (latest) {
+    const graph = el('div');
+    renderWorkflowGraph(graph, latest.graph, null);
+    graphSection.append(graph);
+  }
+  panel.append(graphSection);
+  root.append(panel);
+}
+function renderWorkflowRuns() {
+  const root = byId('workflow-runs');
+  root.replaceChildren();
+  if (!state.workflowId) {
+    root.append(el('p', '选择工作流后查看运行记录。', 'empty'));
+    return;
+  }
+  if (!state.workflowRuns.length) {
+    root.append(el('p', '还没有运行记录。发布版本后点击「运行当前版本」。', 'empty'));
+    return;
+  }
+  for (const run of state.workflowRuns) {
+    const article = el('article', undefined, 'workflow-run');
+    const head = el('div', undefined, 'workflow-run-head');
+    head.append(el('strong', '运行 ' + run.id.slice(0, 8)),
+      el('span', workflowRunLabels[run.state] ?? run.state, 'state ' + (run.state === 'running' ? 'running' : run.state === 'completed' ? 'completed' : 'failed')),
+      el('span', 'v' + run.versionNo + ' · 开始 ' + new Date(run.startedAt).toLocaleString() +
+        (run.endedAt ? ' · 结束 ' + new Date(run.endedAt).toLocaleString() : ''), 'field-note'));
+    article.append(head);
+    const nodeWrap = el('div', undefined, 'workflow-run-nodes');
+    for (const node of run.nodes) {
+      const entry = el('div', undefined, 'workflow-run-node');
+      const line = el('div', undefined, 'status-line');
+      line.append(el('strong', node.title), el('span', workflowNodeLabel(node.state), 'state ' + node.state));
+      entry.append(line, el('span', (node.type === 'approval' ? '人工审批' : 'Agent 任务') + ' · ' + node.key, 'field-note'));
+      if (node.taskId) entry.append(button('查看任务' + (node.taskState ? ' · ' + (labels[node.taskState] ?? node.taskState) : ''),
+        () => selectTask(node.taskId), 'quiet'));
+      if (node.state === 'waiting_approval') {
+        entry.append(button('批准', (event) => workflowNodeAction(run.id, node.key, 'approve', event.currentTarget), 'primary'),
+          button('拒绝', (event) => workflowNodeAction(run.id, node.key, 'reject', event.currentTarget), 'quiet'));
+      }
+      if (node.error) entry.append(el('span', node.error, 'field-note'));
+      nodeWrap.append(entry);
+    }
+    article.append(nodeWrap);
+    root.append(article);
+  }
+}
+function renderWorkflows() {
+  renderWorkflowList();
+  renderWorkflowDetail();
+  renderWorkflowRuns();
+}
+function selectWorkflow(id) {
+  state.workflowId = id;
+  state.workflow = null;
+  state.workflowVersions = [];
+  state.workflowRuns = [];
+  renderWorkflows();
+  void refreshWorkflows();
+}
+async function refreshWorkflows() {
+  if (state.view !== 'workflows') return;
+  const request = (state.workflowRequest ?? 0) + 1;
+  state.workflowRequest = request;
+  try {
+    const list = await api('/workflows');
+    if (state.view !== 'workflows' || state.workflowRequest !== request) return;
+    state.workflows = list.workflows;
+    if (state.workflowId && !state.workflows.some((workflow) => workflow.id === state.workflowId)) state.workflowId = null;
+    if (!state.workflowId && state.workflows.length) state.workflowId = state.workflows[0].id;
+    if (state.workflowId) {
+      const [detail, runs] = await Promise.all([
+        api('/workflows/' + state.workflowId),
+        api('/workflow-runs?workflow=' + encodeURIComponent(state.workflowId)),
+      ]);
+      if (state.view !== 'workflows' || state.workflowRequest !== request) return;
+      state.workflow = detail.workflow;
+      state.workflowVersions = detail.versions;
+      state.workflowRuns = runs.runs;
+    } else {
+      state.workflow = null;
+      state.workflowVersions = [];
+      state.workflowRuns = [];
+    }
+    byId('workflow-status').textContent = '';
+    renderWorkflows();
+  } catch (error) {
+    if (state.view === 'workflows' && state.workflowRequest === request) {
+      byId('workflow-status').textContent = error.message;
+    }
+  }
+}
+async function runWorkflow(id, trigger) {
+  trigger.disabled = true;
+  try {
+    await api('/workflows/' + id + '/run', {}, crypto.randomUUID());
+    notice('工作流已开始运行。');
+    await refresh(true);
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+async function publishWorkflow(id, versionNo, trigger) {
+  trigger.disabled = true;
+  try {
+    await api('/workflows/' + id + '/publish', { versionNo });
+    notice('已发布 v' + versionNo + '。');
+    await refresh(true);
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+async function workflowNodeAction(runId, nodeKey, command, trigger) {
+  trigger.disabled = true;
+  try {
+    await api('/workflow-runs/' + runId, { command, nodeKey });
+    notice(command === 'approve' ? '已批准人工节点。' : '已拒绝人工节点。');
+    await refresh(true);
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+function workflowField(labelText, tag, field, attributes = {}) {
+  const label = el('label', labelText);
+  const input = el(tag);
+  input.dataset.field = field;
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === 'options') {
+      for (const [text, optionValue] of value) input.append(new Option(text, optionValue));
+    } else if (name in input) input[name] = value;
+    else input.setAttribute(name, value);
+  }
+  label.append(input);
+  return { label, input };
+}
+function fillWorkflowAgentSelect(select, selected) {
+  const choices = [new Option('默认（按路由选择）', '')];
+  const seen = new Set();
+  for (const agent of state.overview?.agents ?? []) {
+    if (agent.role !== 'developer' || !agent.enabled) continue;
+    const value = agent.id + ':' + agent.version;
+    seen.add(value);
+    choices.push(new Option(agent.name + ' · v' + agent.version, value));
+  }
+  if (selected && !seen.has(selected)) choices.push(new Option('原绑定 Agent · v' + selected.split(':').pop(), selected));
+  select.replaceChildren(...choices);
+  select.value = selected ?? '';
+}
+function renumberWorkflowNodes() {
+  [...byId('workflow-nodes').querySelectorAll('[data-workflow-node]')].forEach((fieldset, index) => {
+    const label = fieldset.querySelector('[data-node-number]');
+    if (label) label.textContent = '节点 ' + (index + 1);
+  });
+}
+function addWorkflowNodeEditor(node = {}) {
+  const root = byId('workflow-nodes');
+  const fieldset = el('fieldset', undefined, 'workflow-node-edit');
+  fieldset.dataset.workflowNode = '';
+  const legend = el('legend');
+  const number = el('span', '节点 ' + (root.querySelectorAll('[data-workflow-node]').length + 1));
+  number.dataset.nodeNumber = '';
+  const remove = button('移除', () => { fieldset.remove(); renumberWorkflowNodes(); }, 'quiet');
+  legend.append(number, ' ', remove);
+  fieldset.append(legend);
+  const grid = el('div', undefined, 'workflow-node-grid');
+  const keyField = workflowField('Key', 'input', 'key', { required: true, maxLength: 32, placeholder: 'build' });
+  const typeLabel = el('label', '类型');
+  const typeSelect = el('select');
+  typeSelect.dataset.field = 'type';
+  typeSelect.append(new Option('Agent 任务', 'agent'), new Option('人工审批', 'approval'));
+  typeSelect.value = node.type ?? 'agent';
+  typeLabel.append(typeSelect);
+  grid.append(keyField.label, typeLabel);
+  fieldset.append(grid);
+  const titleField = workflowField('标题', 'input', 'title', { required: true, maxLength: 120 });
+  const dependencyField = workflowField('前置节点（逗号分隔）', 'input', 'dependsOn', { maxLength: 400, placeholder: '例如：build, review' });
+  const descriptionField = workflowField('说明 / 任务描述', 'textarea', 'description', { rows: 3, maxLength: 4000 });
+  const errorField = workflowField('失败策略', 'select', 'onError', { options: [['失败并停止工作流', 'fail'], ['跳过此节点', 'skip']] });
+  fieldset.append(titleField.label, dependencyField.label, descriptionField.label, errorField.label);
+  const agentFields = el('div', undefined, 'workflow-agent-fields');
+  agentFields.dataset.agentFields = '';
+  const pathsField = workflowField('文件（每行一个，相对仓库根目录）', 'textarea', 'paths', { rows: 2, maxLength: 4000, placeholder: 'README.md' });
+  const acceptanceField = workflowField('验收标准（选填）', 'textarea', 'acceptance', { rows: 2, maxLength: 4000 });
+  const agentLabel = el('label', '项目 Agent（选填）');
+  const agentSelect = el('select');
+  agentSelect.dataset.field = 'agent';
+  agentLabel.append(agentSelect);
+  const approvalLabel = el('label', undefined, 'checkbox');
+  const approvalCheck = el('input');
+  approvalCheck.type = 'checkbox';
+  approvalCheck.dataset.field = 'requireApproval';
+  approvalLabel.append(approvalCheck, document.createTextNode('写入前需要审批'));
+  agentFields.append(pathsField.label, acceptanceField.label, agentLabel, approvalLabel);
+  fieldset.append(agentFields);
+  const keyInput = keyField.input;
+  const type = node.type ?? 'agent';
+  keyInput.value = node.key ?? 'node' + (root.querySelectorAll('[data-workflow-node]').length + 1);
+  titleField.input.value = node.title ?? '';
+  dependencyField.input.value = (node.dependsOn ?? []).join(', ');
+  descriptionField.input.value = node.description ?? '';
+  errorField.input.value = node.onError ?? 'fail';
+  pathsField.input.value = (node.paths ?? []).join('\n');
+  acceptanceField.input.value = node.acceptance ?? '';
+  approvalCheck.checked = Boolean(node.requireApproval);
+  fillWorkflowAgentSelect(agentSelect, node.agent ? node.agent.id + ':' + node.agent.version : '');
+  agentFields.hidden = type !== 'agent';
+  typeSelect.addEventListener('change', () => { agentFields.hidden = typeSelect.value !== 'agent'; });
+  root.append(fieldset);
+}
+function openWorkflowEditor(workflow) {
+  const form = byId('workflow-form');
+  form.reset();
+  byId('workflow-nodes').replaceChildren();
+  byId('workflow-error').textContent = '';
+  state.workflowEdit = { id: workflow?.id ?? null };
+  byId('workflow-dialog-title').textContent = workflow ? '编辑为新版本 · ' + workflow.name : '新建工作流';
+  byId('workflow-name-label').hidden = Boolean(workflow);
+  byId('workflow-project-label').hidden = Boolean(workflow);
+  const projectSelect = byId('workflow-project');
+  if (workflow) {
+    form.elements.name.value = workflow.name;
+    projectSelect.replaceChildren(new Option(workflow.projectName, workflow.projectId));
+    projectSelect.value = workflow.projectId;
+    projectSelect.disabled = true;
+  } else {
+    const projects = state.overview?.projects ?? [];
+    projectSelect.replaceChildren(...projects.map((project) => new Option(project.name, project.id)));
+    if (projects.length) projectSelect.value = projects[0].id;
+    projectSelect.disabled = false;
+  }
+  const graph = workflow ? state.workflowVersions?.[0]?.graph : null;
+  const nodes = graph?.nodes?.length ? graph.nodes : [{ key: 'first', type: 'agent' }];
+  for (const node of nodes) addWorkflowNodeEditor(node);
+  byId('workflow-add-node').disabled = Boolean(state.overview?.inspection);
+  byId('workflow-dialog').showModal();
+  if (workflow) byId('workflow-nodes').querySelector('[data-field="key"]')?.focus();
+  else form.elements.name.focus();
 }
 function renderProjects() {
   const root = byId('project-list');
@@ -1577,6 +1948,7 @@ async function fetchOverview() {
       if (JSON.stringify(schedules) !== JSON.stringify(state.schedules)) { state.schedules = schedules; renderSchedules(); }
     }
     if (state.view === 'memories') await loadMemories();
+    if (state.view === 'workflows') await refreshWorkflows();
     if (taskId) {
       try {
         const latest = await api('/tasks/' + taskId);
@@ -1904,8 +2276,67 @@ byId('team-run-form').addEventListener('submit', async (event) => {
 byId('work-nav').addEventListener('click', () => show('work'));
 byId('decision-nav').addEventListener('click', () => show('decisions'));
 byId('outcome-nav').addEventListener('click', () => show('outcomes'));
+byId('workflow-nav').addEventListener('click', () => show('workflows'));
 byId('outcome-project').addEventListener('change', resetOutcomePage);
 byId('outcome-state').addEventListener('change', resetOutcomePage);
+byId('workflow-create').addEventListener('click', () => openWorkflowEditor(null));
+byId('workflow-add-node').addEventListener('click', () => addWorkflowNodeEditor({
+  key: 'node' + (byId('workflow-nodes').querySelectorAll('[data-workflow-node]').length + 1), type: 'agent',
+}));
+byId('workflow-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const errorNode = byId('workflow-error');
+  errorNode.textContent = '';
+  const fieldsets = [...byId('workflow-nodes').querySelectorAll('[data-workflow-node]')];
+  if (!fieldsets.length) {
+    errorNode.textContent = '至少需要一个节点。';
+    return;
+  }
+  const nodes = [];
+  for (const fieldset of fieldsets) {
+    const value = (field) => (fieldset.querySelector('[data-field="' + field + '"]')?.value ?? '').trim();
+    const type = value('type') || 'agent';
+    const node = { key: value('key'), type, title: value('title'), description: value('description'),
+      dependsOn: value('dependsOn').split(',').map((item) => item.trim()).filter(Boolean),
+      onError: value('onError') || 'fail' };
+    if (type === 'agent') {
+      node.paths = value('paths').split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+      node.acceptance = value('acceptance');
+      const agent = value('agent');
+      if (agent) {
+        const separator = agent.lastIndexOf(':');
+        node.agent = { id: agent.slice(0, separator), version: Number(agent.slice(separator + 1)) };
+      }
+      if (fieldset.querySelector('[data-field="requireApproval"]')?.checked) node.requireApproval = true;
+    }
+    nodes.push(node);
+  }
+  const edit = state.workflowEdit;
+  const submit = form.querySelector('[type=submit]');
+  submit.disabled = true;
+  try {
+    if (edit?.id) {
+      await api('/workflows/' + edit.id + '/versions', { graph: { nodes } });
+      state.workflowId = edit.id;
+      notice('已保存新版本草稿，发布后可运行。');
+    } else {
+      const created = await api('/workflows', {
+        projectId: byId('workflow-project').value,
+        name: form.elements.name.value.trim(),
+        graph: { nodes },
+      });
+      state.workflowId = created.id;
+      notice('已保存工作流草稿，发布后可运行。');
+    }
+    byId('workflow-dialog').close();
+    await refresh(true);
+  } catch (error) {
+    errorNode.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
 for (const key of ['project','kind']) byId('decision-' + key).addEventListener('change', () => {
   state.decisionOffset = 0;
   state.decisionPrevious = [];

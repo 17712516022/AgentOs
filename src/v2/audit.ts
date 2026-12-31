@@ -7,7 +7,7 @@ export type DenialReason = 'invalid_host' | 'untrusted_origin' | 'owner_auth_req
 
 type ActorSource = 'http' | 'websocket' | 'feishu' | 'runtime';
 export type AuditOperation = 'workbench' | 'login' | 'projects' | 'tasks' | 'approvals' | 'mcp' |
-  'schedules' | 'legacy_schedules' | 'agents' | 'teams' | 'channels' | 'topics' | 'backups' | 'audit' | 'memories' | 'subscribe' | 'topic_message' |
+  'schedules' | 'legacy_schedules' | 'agents' | 'teams' | 'channels' | 'topics' | 'backups' | 'audit' | 'memories' | 'workflows' | 'subscribe' | 'topic_message' |
   'status_card' | 'execute' | 'apply_approval';
 
 const MAX_ENTRIES = 1000;

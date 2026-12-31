@@ -69,7 +69,7 @@ node dist\v2\start.js --allow D:\repos --data-dir D:\agentos-data --port 8765
 验证环境：Windows 11 25H2（26200）、Node.js 24.22.3、pnpm 11.25.0、Git for Windows 2.55.0。
 
 - `pnpm build`：通过。
-- `pnpm test`：97 项全部通过（`test/windows-compat.test.ts` 覆盖 Windows 权限位、备份发布、`.cmd` shim 参数、shebang 探测、Claude 适配器和停止时结束进程树；`test/workbench-shutdown.test.ts` 覆盖需认证的关闭接口；`test/task-dependencies.test.ts` 覆盖任务依赖；`test/memories.test.ts` 覆盖长期记忆；`test/mcp-tools.test.ts` 与 `test/mcp-runtime.test.ts` 覆盖 MCP 工具；`test/outcomes.test.ts` 覆盖成果中心；原有 m0–m5、存储、团队与并发测试全部通过）。
+- `pnpm test`：100 项全部通过（`test/windows-compat.test.ts` 覆盖 Windows 权限位、备份发布、`.cmd` shim 参数、shebang 探测、Claude 适配器和停止时结束进程树；`test/workbench-shutdown.test.ts` 覆盖需认证的关闭接口；`test/task-dependencies.test.ts` 覆盖任务依赖；`test/memories.test.ts` 覆盖长期记忆；`test/mcp-tools.test.ts` 与 `test/mcp-runtime.test.ts` 覆盖 MCP 工具；`test/outcomes.test.ts` 覆盖成果中心；`test/workflows.test.ts` 覆盖工作流；原有 m0–m5、存储、团队与并发测试全部通过）。
 - 启动验证：`node dist\v2\start.js --allow D:\AgentOs --data-dir <临时目录> --port <端口>` 实际启动；`/api/v1/health`、首页 `/`、`/api/v1/login`（带同源 Origin 与访问码）和 `/api/v1/overview` 返回 200。
 - 隐藏启动器验证：在 Windows PowerShell 5.1 下用 `scripts\workbench-launcher.ps1 -Action start -NoOpen -NoUi` 启动成功，`/api/v1/health` 返回 200，`access-url.txt` 写入；`-Action stop` 请求关闭后服务退出、链接文件删除、无残留 Node 进程。桌面快捷方式已在本机创建。
 - 本机没有安装真实的 Claude Code / Codex CLI，执行器适配通过测试执行器、`.cmd` shim 与 shebang 夹具验证；真实飞书测试群和浏览器人工验收仍按 [M4 验收报告](15-M4-Channels-and-API.md) 与 [M5 进度](16-M5-Core-Release-Progress.md) 待完成。自动打开系统默认浏览器使用 `Start-Process <URL>`，未在自动化环境中验证弹窗行为。
