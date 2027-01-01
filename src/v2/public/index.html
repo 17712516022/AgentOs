@@ -128,6 +128,7 @@
               <h2 id="briefing-title">每日简报</h2>
               <div class="inline-actions">
                 <button type="button" id="briefing-refresh" class="quiet">刷新</button>
+                <button type="button" id="briefing-save" class="quiet">保存当前</button>
                 <button type="button" id="briefing-copy" class="quiet">复制 Markdown</button>
                 <button type="button" id="briefing-download" class="quiet">下载</button>
               </div>
@@ -135,6 +136,18 @@
             <p class="field-note">依据真实任务与验收记录生成；执行成功但未验收不会计为已交付。</p>
             <p id="briefing-status" class="field-note" role="status"></p>
             <div id="briefing-body"></div>
+            <div class="briefing-schedule">
+              <h3>每日自动生成</h3>
+              <div class="briefing-schedule-controls">
+                <label class="checkbox"><input type="checkbox" id="briefing-schedule-enabled"> 启用</label>
+                <label>时间<input type="time" id="briefing-schedule-time" value="09:00"></label>
+                <button type="button" id="briefing-schedule-save" class="quiet">保存计划</button>
+                <span id="briefing-schedule-status" class="field-note" role="status"></span>
+              </div>
+              <p class="field-note">按 Core 本机时区每天生成一次并保存；错过的时间不会补生成历史日期。</p>
+            </div>
+            <h3 class="briefing-history-title">历史简报</h3>
+            <div id="briefing-history"></div>
           </section>
         </div>
       </section>

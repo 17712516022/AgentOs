@@ -185,3 +185,64 @@ test('每日简报只把已验收任务计为已交付，并报告待验收、�
   response = await f.request('/briefing?extra=1');
   assert.equal(response.status, 422);
 });
+
+test('每日简报计划在本机时间到点后只自动生成一次，并保留历史快照', async (t) => {
+  const f = await setup(t);
+  let response = await f.request('/briefing/schedule');
+  assert.equal(response.status, 200);
+  let schedule = await response.json() as { enabled: boolean; timeOfDay: string; lastGeneratedDate: string | null };
+  assert.equal(schedule.enabled, false);
+  assert.equal(schedule.timeOfDay, '09:00');
+  assert.equal(schedule.lastGeneratedDate, null);
+
+  response = await f.request('/briefing/schedule', 'POST', { enabled: true, timeOfDay: '25:99' });
+  assert.equal(response.status, 422);
+  response = await f.request('/briefing/schedule', 'POST', { enabled: true, timeOfDay: '00:00' });
+  assert.equal(response.status, 200, await response.clone().text());
+  schedule = await response.json();
+  assert.equal(schedule.enabled, true);
+  assert.equal(schedule.lastGeneratedDate, null);
+
+  f.bench.tick();
+  let history = await (await f.request('/briefings')).json() as {
+    briefings: { date: string; generatedAt: number; trigger: string; counts: Record<string, number> }[];
+  };
+  assert.equal(history.briefings.length, 1);
+  const today = history.briefings[0].date;
+  assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(history.briefings[0].trigger, 'scheduled');
+  assert.ok(history.briefings[0].generatedAt > 0);
+  assert.equal(history.briefings[0].counts.completed, 0);
+  f.bench.tick();
+  history = await (await f.request('/briefings')).json();
+  assert.equal(history.briefings.length, 1, '同一天不应重复自动生成');
+  schedule = await (await f.request('/briefing/schedule')).json();
+  assert.equal(schedule.lastGeneratedDate, today);
+
+  response = await f.request('/briefings/' + today);
+  assert.equal(response.status, 200);
+  const saved = await response.json() as { trigger: string; date: string; markdown: string; counts: Record<string, number> };
+  assert.equal(saved.trigger, 'scheduled');
+  assert.equal(saved.date, today);
+  assert.match(saved.markdown, /# Agent OS 每日简报/);
+  assert.equal(saved.counts.draftIdeas, 0);
+
+  response = await f.request('/briefings', 'POST', {});
+  assert.equal(response.status, 201);
+  const manual = await response.json() as { date: string; trigger: string };
+  assert.equal(manual.date, today);
+  assert.equal(manual.trigger, 'manual');
+  history = await (await f.request('/briefings')).json();
+  assert.equal(history.briefings.length, 1, '同一天的快照会被最新保存覆盖');
+  assert.equal(history.briefings[0].trigger, 'manual');
+
+  response = await f.request('/briefings/2000-01-01');
+  assert.equal(response.status, 404);
+  response = await f.request('/briefings/2027-02-30');
+  assert.equal(response.status, 422);
+  response = await f.request('/briefing/schedule', 'POST', { enabled: false, timeOfDay: '09:00' });
+  assert.equal(response.status, 200);
+  schedule = await response.json();
+  assert.equal(schedule.enabled, false);
+  assert.equal(schedule.timeOfDay, '09:00');
+});

@@ -98,7 +98,7 @@ CREATE UNIQUE INDEX m11_devices_by_token ON m11_devices(token_hash) WHERE token_
 ## 验证
 
 - `test/devices.test.ts`：覆盖无效配对码、一次性消费、配对不返回所有者凭证、列表不暴露秘密、确认前拒绝领取、错误领取秘密 403、凭证只返回一次、未认证/无效凭证状态读取 401、状态快照真实任务计数、活跃设备在线标记、撤销后凭证立即失效。
-- 全量测试 105 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
+- 全量测试 106 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
 - 无头 Chrome 冒烟通过：在设备页生成配对码，设备模拟请求提交后页面显示等待确认；点击确认后状态变为已确认；设备领取凭证后页面显示已启用和在线；点击撤销后显示已撤销；未捕获脚本异常。
 
 ## 当前限制

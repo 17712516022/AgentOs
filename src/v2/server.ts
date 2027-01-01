@@ -83,6 +83,10 @@ const Input = {
   }).strict(),
   deviceClaim: z.object({ deviceId: id, claimSecret: z.string().min(16).max(256) }).strict(),
   deviceAction: z.object({ command: z.enum(['confirm', 'revoke']) }).strict(),
+  briefingSave: z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).strict(),
+  briefingSchedule: z.object({
+    enabled: z.boolean(), timeOfDay: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  }).strict(),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -367,6 +371,19 @@ export async function listen(workbench: Workbench, port: number, options: Listen
         const date = query.get('date');
         if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new CoreError(422, '简报日期格式应为 YYYY-MM-DD');
         send(response, 200, workbench.briefing(date ?? undefined));
+      } else if (method === 'GET' && path === '/api/v1/briefing/schedule') {
+        send(response, 200, workbench.briefingSchedule());
+      } else if (method === 'POST' && path === '/api/v1/briefing/schedule') {
+        const input = await body(request, Input.briefingSchedule);
+        send(response, 200, workbench.setBriefingSchedule(input.enabled, input.timeOfDay));
+      } else if (method === 'GET' && path === '/api/v1/briefings') {
+        send(response, 200, { briefings: workbench.listBriefings() });
+      } else if (method === 'POST' && path === '/api/v1/briefings') {
+        const input = await body(request, Input.briefingSave);
+        send(response, 201, workbench.saveBriefing(input.date));
+      } else if (method === 'GET' && path.startsWith('/api/v1/briefings/')) {
+        const date = path.slice('/api/v1/briefings/'.length);
+        send(response, 200, workbench.getBriefing(date));
       } else if (method === 'POST' && path === '/api/v1/device-pairing-codes') {
         const input = await body(request, Input.deviceCode);
         send(response, 201, workbench.createDevicePairingCode(input.ttlSeconds));

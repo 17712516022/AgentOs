@@ -580,6 +580,23 @@ const migrations = [
   CREATE INDEX m11_devices_by_state ON m11_devices(state, created_at DESC);
   CREATE UNIQUE INDEX m11_devices_by_token ON m11_devices(token_hash) WHERE token_hash IS NOT NULL;
   `,
+  `
+  CREATE TABLE m12_briefing_schedule (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    time_of_day TEXT NOT NULL CHECK (time_of_day GLOB '[0-2][0-9]:[0-5][0-9]'),
+    last_generated_date TEXT,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE m12_briefings (
+    date TEXT PRIMARY KEY NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+    generated_at INTEGER NOT NULL,
+    trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'manual')),
+    content_json TEXT NOT NULL CHECK (json_valid(content_json))
+  ) STRICT;
+  CREATE INDEX m12_briefings_by_generated ON m12_briefings(generated_at DESC);
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

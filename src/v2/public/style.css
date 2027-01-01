@@ -242,3 +242,13 @@ dialog footer { justify-content: flex-end; margin-top: 17px; }
 @media (max-width: 970px) {
   .device-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+.briefing-schedule { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 14px; }
+.briefing-schedule h3, .briefing-history-title { font-size: 15px; margin-top: 12px; }
+.briefing-schedule-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+.briefing-schedule-controls label { margin: 0; font-weight: 400; display: flex; align-items: center; gap: 6px; }
+.briefing-schedule-controls input[type="time"] { width: auto; min-height: 32px; padding: 4px 8px; }
+.briefing-history-title { margin-top: 18px; }
+.briefing-history-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 7px 0; }
+.briefing-history-item:first-child { border-top: 0; }
+.briefing-saved-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }

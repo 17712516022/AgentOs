@@ -95,5 +95,5 @@ CREATE TABLE m8_outcome_archives (
 ## 验证
 
 - `test/outcomes.test.ts`：覆盖待验收/已验收筛选、摘要与文件证据、执行器信息、跨项目隔离、验收前拒绝归档、归档/取消归档的版本与事件语义、归档后从概览任务历史隐藏、旧版本冲突和无效查询参数 422。
-- 全量测试 105 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 与前端脚本语法检查通过。
+- 全量测试 106 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 与前端脚本语法检查通过。
 - 成果中心界面尚未做浏览器端到端复跑，只完成了静态脚本语法检查与接口测试。

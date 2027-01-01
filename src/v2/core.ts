@@ -1294,6 +1294,95 @@ export class Workbench {
     };
   }
 
+  private localDateKey(ms: number) {
+    const date = new Date(ms);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  briefingSchedule() {
+    const row = this.db.prepare(
+      'SELECT enabled, time_of_day, last_generated_date FROM m12_briefing_schedule WHERE id=1',
+    ).get() as { enabled: number; time_of_day: string; last_generated_date: string | null } | undefined;
+    return row
+      ? { enabled: Boolean(row.enabled), timeOfDay: row.time_of_day, lastGeneratedDate: row.last_generated_date }
+      : { enabled: false, timeOfDay: '09:00', lastGeneratedDate: null };
+  }
+
+  setBriefingSchedule(enabled: boolean, timeOfDay: string) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(timeOfDay)) throw new CoreError(422, '每日简报时间须为 HH:MM');
+    this.db.prepare(`
+      INSERT INTO m12_briefing_schedule (id, enabled, time_of_day, last_generated_date, updated_at)
+      VALUES (1, ?, ?, NULL, ?)
+      ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, time_of_day=excluded.time_of_day, updated_at=excluded.updated_at
+    `).run(Number(enabled), timeOfDay, this.now());
+    return this.briefingSchedule();
+  }
+
+  private storeBriefing(report: { date: string; generatedAt: number }, trigger: 'scheduled' | 'manual') {
+    this.db.prepare(`
+      INSERT INTO m12_briefings (date, generated_at, trigger, content_json) VALUES (?, ?, ?, ?)
+      ON CONFLICT(date) DO UPDATE SET generated_at=excluded.generated_at, trigger=excluded.trigger, content_json=excluded.content_json
+    `).run(report.date, report.generatedAt, trigger, JSON.stringify(report));
+  }
+
+  saveBriefing(date?: string) {
+    const report = this.briefing(date);
+    this.storage.transaction(() => this.storeBriefing(report, 'manual'));
+    return { date: report.date, generatedAt: report.generatedAt, trigger: 'manual' as const };
+  }
+
+  listBriefings(limit = 30) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new CoreError(422, '简报历史条数须为 1 到 100');
+    const rows = this.db.prepare(
+      'SELECT date, generated_at AS generatedAt, trigger, content_json FROM m12_briefings ORDER BY generated_at DESC LIMIT ?',
+    ).all(limit) as { date: string; generatedAt: number; trigger: string; content_json: string }[];
+    return rows.map(({ content_json, ...row }) => {
+      const content = JSON.parse(content_json) as { counts?: Record<string, number> };
+      return { ...row, counts: content.counts ?? {} };
+    });
+  }
+
+  getBriefing(date: string) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) throw new CoreError(422, '简报日期格式应为 YYYY-MM-DD');
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const check = new Date(year, month - 1, day);
+    if (check.getFullYear() !== year || check.getMonth() !== month - 1 || check.getDate() !== day) {
+      throw new CoreError(422, '简报日期无效');
+    }
+    const row = this.db.prepare(
+      'SELECT date, generated_at, trigger, content_json FROM m12_briefings WHERE date=?',
+    ).get(date) as { date: string; generated_at: number; trigger: string; content_json: string } | undefined;
+    if (!row) throw new CoreError(404, '该日期没有保存的简报');
+    return { ...JSON.parse(row.content_json) as Record<string, unknown>, savedAt: row.generated_at, trigger: row.trigger };
+  }
+
+  private maybeGenerateBriefing() {
+    const schedule = this.briefingSchedule();
+    if (!schedule.enabled) return;
+    const now = this.now();
+    const dateKey = this.localDateKey(now);
+    if (schedule.lastGeneratedDate === dateKey) return;
+    const current = new Date(now);
+    const minute = String(current.getHours()).padStart(2, '0') + ':' + String(current.getMinutes()).padStart(2, '0');
+    if (minute < schedule.timeOfDay) return;
+    this.storage.transaction(() => {
+      const fresh = this.briefingSchedule();
+      const at = this.now();
+      const today = this.localDateKey(at);
+      const currentMinute = (() => {
+        const date = new Date(at);
+        return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+      })();
+      if (!fresh.enabled || fresh.lastGeneratedDate === today || currentMinute < fresh.timeOfDay) return;
+      const report = this.briefing(today);
+      this.storeBriefing(report, 'scheduled');
+      this.db.prepare('UPDATE m12_briefing_schedule SET last_generated_date=?, updated_at=? WHERE id=1').run(today, at);
+    });
+  }
+
   private deviceSecretHash(value: string) {
     return createHash('sha256').update(value).digest('hex');
   }
@@ -2187,6 +2276,7 @@ export class Workbench {
     if (this.inspection) return;
     this.expireApprovals();
     this.scheduler.tick(this.now(), restarting);
+    this.maybeGenerateBriefing();
     this.advanceWorkflows();
     this.deliver();
     this.kick();

@@ -5,6 +5,7 @@ const state = { overview: null, id: null, detail: null, view: 'work', submission
   workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null,
   offlineSnapshot: null, lastSyncedAt: 0, office: null, officeRequest: 0, officeStatic: false,
   ideas: [], briefing: null, ideaRequest: 0, ideaConvertId: null,
+  briefingHistory: [], briefingSchedule: null, savedBriefing: null, briefingSavedDate: null,
   devices: [], deviceRequest: 0, deviceCode: null };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
@@ -842,12 +843,18 @@ async function refreshIdeas() {
   const request = (state.ideaRequest ?? 0) + 1;
   state.ideaRequest = request;
   try {
-    const [ideasResult, briefingResult] = await Promise.all([api('/ideas'), api('/briefing')]);
+    const [ideasResult, briefingResult, historyResult, scheduleResult] = await Promise.all([
+      api('/ideas'), api('/briefing'), api('/briefings'), api('/briefing/schedule'),
+    ]);
     if (state.view !== 'ideas' || state.ideaRequest !== request) return;
     state.ideas = ideasResult.ideas;
     state.briefing = briefingResult;
+    state.briefingHistory = historyResult.briefings;
+    state.briefingSchedule = scheduleResult;
+    const editingSchedule = [byId('briefing-schedule-enabled'), byId('briefing-schedule-time'),
+      byId('briefing-schedule-save')].includes(document.activeElement);
+    if (!editingSchedule) applyBriefingScheduleControls(scheduleResult);
     byId('idea-status').textContent = '';
-    byId('briefing-status').textContent = '生成于 ' + new Date(briefingResult.generatedAt).toLocaleString();
     renderIdeas();
     renderBriefing();
   } catch (error) {
@@ -896,13 +903,67 @@ function briefingTaskRows(items, stateClass, stateLabel, detailKey, emptyText) {
   }
   return list;
 }
+function applyBriefingScheduleControls(schedule) {
+  byId('briefing-schedule-enabled').checked = Boolean(schedule.enabled);
+  byId('briefing-schedule-time').value = schedule.timeOfDay;
+  byId('briefing-schedule-status').textContent = schedule.enabled
+    ? '已启用 · 每天 ' + schedule.timeOfDay + (schedule.lastGeneratedDate ? ' · 最近生成 ' + schedule.lastGeneratedDate : '')
+    : '未启用';
+}
+function displayedBriefing() {
+  return state.briefingSavedDate && state.savedBriefing ? state.savedBriefing : state.briefing;
+}
+function renderBriefingHistory() {
+  const root = byId('briefing-history');
+  root.replaceChildren();
+  const items = state.briefingHistory ?? [];
+  if (!items.length) {
+    root.append(el('p', '还没有保存的简报。点击「保存当前」或启用每日自动生成。', 'empty'));
+    return;
+  }
+  for (const item of items) {
+    const row = el('div', undefined, 'briefing-history-item');
+    const open = button((state.briefingSavedDate === item.date ? '● ' : '') + item.date + ' · ' +
+      (item.trigger === 'scheduled' ? '自动' : '手动'), () => { void openSavedBriefing(item.date); }, 'quiet');
+    row.append(open, el('span', '生成 ' + new Date(item.generatedAt).toLocaleString(), 'field-note'));
+    const counts = item.counts ?? {};
+    row.append(el('span', '已验收 ' + (counts.completed ?? 0) + ' · 待验收 ' + (counts.awaitingAcceptance ?? 0) +
+      ' · 待决策 ' + (counts.decisions ?? 0), 'field-note'));
+    root.append(row);
+  }
+}
+async function openSavedBriefing(date) {
+  try {
+    const saved = await api('/briefings/' + encodeURIComponent(date));
+    state.savedBriefing = saved;
+    state.briefingSavedDate = saved.date ?? date;
+    renderBriefing();
+  } catch (error) {
+    notice(error.message);
+  }
+}
 function renderBriefing() {
   const root = byId('briefing-body');
   root.replaceChildren();
-  const data = state.briefing;
+  const saved = Boolean(state.briefingSavedDate && state.savedBriefing);
+  const data = saved ? state.savedBriefing : state.briefing;
   byId('briefing-copy').disabled = !data;
   byId('briefing-download').disabled = !data;
-  if (!data) return;
+  byId('briefing-save').disabled = saved || !state.briefing || Boolean(state.overview?.inspection);
+  renderBriefingHistory();
+  if (!data) {
+    byId('briefing-status').textContent = '暂时无法生成简报。';
+    return;
+  }
+  byId('briefing-status').textContent = saved
+    ? '历史快照：' + new Date(data.generatedAt).toLocaleString() + (data.trigger === 'scheduled' ? ' · 自动生成' : ' · 手动保存')
+    : '实时简报：' + new Date(data.generatedAt).toLocaleString();
+  if (saved) {
+    const banner = el('div', undefined, 'briefing-saved-banner');
+    banner.append(el('span', '历史快照', 'field-note'),
+      button('查看实时简报', () => { state.savedBriefing = null; state.briefingSavedDate = null; renderBriefing(); }, 'quiet'));
+    root.append(banner);
+  }
   const counts = data.counts ?? {};
   const summary = el('div', undefined, 'briefing-counts');
   const tiles = [
@@ -2684,18 +2745,53 @@ byId('idea-form').addEventListener('submit', async (event) => {
     submit.disabled = Boolean(state.overview?.inspection);
   }
 });
-byId('briefing-refresh').addEventListener('click', () => { if (state.view === 'ideas') void refreshIdeas(); });
+byId('briefing-refresh').addEventListener('click', () => {
+  state.savedBriefing = null;
+  state.briefingSavedDate = null;
+  if (state.view === 'ideas') void refreshIdeas();
+});
 byId('briefing-copy').addEventListener('click', async () => {
-  if (!state.briefing) return;
+  const data = displayedBriefing();
+  if (!data) return;
   try {
-    await navigator.clipboard.writeText(state.briefing.markdown);
+    await navigator.clipboard.writeText(data.markdown);
     notice('简报 Markdown 已复制。');
   } catch {
     notice('浏览器不允许访问剪贴板，可改为下载 Markdown。');
   }
 });
 byId('briefing-download').addEventListener('click', () => {
-  if (state.briefing) downloadText('agentos-briefing-' + state.briefing.date + '.md', state.briefing.markdown);
+  const data = displayedBriefing();
+  if (data) downloadText('agentos-briefing-' + data.date + '.md', data.markdown);
+});
+byId('briefing-save').addEventListener('click', async (event) => {
+  const trigger = event.currentTarget;
+  trigger.disabled = true;
+  try {
+    const saved = await api('/briefings', {});
+    notice('已保存 ' + saved.date + ' 的简报。');
+    await refreshIdeas();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = Boolean(state.overview?.inspection) || !state.briefing;
+  }
+});
+byId('briefing-schedule-save').addEventListener('click', async (event) => {
+  const trigger = event.currentTarget;
+  const enabled = byId('briefing-schedule-enabled').checked;
+  const timeOfDay = byId('briefing-schedule-time').value;
+  trigger.disabled = true;
+  try {
+    state.briefingSchedule = await api('/briefing/schedule', { enabled, timeOfDay });
+    applyBriefingScheduleControls(state.briefingSchedule);
+    notice(enabled ? '已保存每日简报计划。' : '已停用每日简报。');
+    await refreshIdeas();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
 });
 byId('workflow-create').addEventListener('click', () => openWorkflowEditor(null));
 byId('workflow-add-node').addEventListener('click', () => addWorkflowNodeEditor({
