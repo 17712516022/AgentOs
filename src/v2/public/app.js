@@ -2,7 +2,8 @@
 const byId = (id) => document.getElementById(id);
 const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
   memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0,
-  workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null };
+  workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null,
+  offlineSnapshot: null, lastSyncedAt: 0 };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -64,6 +65,29 @@ async function api(path, data, key) {
 function notice(text = '') {
   byId('notice').textContent = text;
   byId('notice').hidden = !text;
+}
+const offlineSnapshotKey = 'agentos.offline.overview.v1';
+function saveOfflineSnapshot(overview) {
+  try { localStorage.setItem(offlineSnapshotKey, JSON.stringify({ savedAt: Date.now(), overview })); } catch { /* Storage may be unavailable. */ }
+}
+function readOfflineSnapshot() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(offlineSnapshotKey) ?? 'null');
+    if (!saved || typeof saved.savedAt !== 'number' || !saved.overview ||
+        !Array.isArray(saved.overview.tasks) || !Array.isArray(saved.overview.projects)) return null;
+    return saved;
+  } catch { return null; }
+}
+function updateOfflineBanner() {
+  const banner = byId('offline-banner');
+  if (!banner) return;
+  const offline = !state.connected && Boolean(state.overview) && !byId('workspace').hidden;
+  banner.hidden = !offline;
+  if (offline) {
+    const at = state.lastSyncedAt || state.offlineSnapshot;
+    banner.textContent = '离线快照：显示最后同步的只读状态' + (at ? '（' + new Date(at).toLocaleString() + '）' : '') +
+      '。写操作已冻结，正在自动重连。';
+  }
 }
 function badge(key, stopping) {
   return el('span', stopping ? '正在停止' : labels[key] ?? key, 'state ' + key);
@@ -1931,6 +1955,9 @@ async function fetchOverview() {
     const taskId = state.id;
     state.overview = overview;
     state.connected = true;
+    state.lastSyncedAt = Date.now();
+    state.offlineSnapshot = null;
+    saveOfflineSnapshot(overview);
     if (previous && overview.cursor < previous.cursor && stream) {
       stream.close();
       stream = undefined;
@@ -1939,6 +1966,7 @@ async function fetchOverview() {
     byId('signin').hidden = true;
     byId('workspace').hidden = false;
     byId('connection').textContent = '本机已连接';
+    updateOfflineBanner();
     if (changed) renderOverview(previous);
     if (state.view === 'settings') await refreshSettings();
     if (state.view === 'decisions') await refreshDecisions();
@@ -1973,10 +2001,25 @@ async function fetchOverview() {
     if (error.status === 401) {
       byId('signin').hidden = false;
       byId('workspace').hidden = true;
+      state.offlineSnapshot = null;
     } else {
       byId('connection').textContent = '未连接 · 保留上次同步';
-      if (!state.overview) byId('signin').hidden = false;
+      if (!state.overview) {
+        const snapshot = readOfflineSnapshot();
+        if (snapshot) {
+          state.overview = snapshot.overview;
+          state.lastSyncedAt = snapshot.savedAt;
+          state.offlineSnapshot = snapshot.savedAt;
+          byId('signin').hidden = true;
+          byId('workspace').hidden = false;
+          renderOverview(undefined);
+        } else {
+          byId('signin').hidden = false;
+          byId('login-error').textContent = '无法连接本机 Agent OS Core，请确认 Core 已启动后重试。';
+        }
+      }
     }
+    updateOfflineBanner();
   }
 }
 async function login(token) {
@@ -1988,7 +2031,10 @@ async function login(token) {
 }
 async function runAction(command, extras, trigger, errorNode) {
   const current = state.detail?.task;
-  if (!current || !state.connected) return false;
+  if (!current || !state.connected) {
+    if (!state.connected) notice('当前为离线只读快照，重新连接后才能操作。');
+    return false;
+  }
   trigger.disabled = true;
   try {
     await api('/tasks/' + current.id, { command, version: current.version, ...extras });
@@ -2028,7 +2074,10 @@ function downloadText(name, content) {
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
 }
 async function mutate(path, fields, trigger, errorNode, key) {
-  if (!state.connected) return false;
+  if (!state.connected) {
+    notice('当前为离线只读快照，重新连接后才能操作。');
+    return false;
+  }
   trigger.disabled = true;
   try {
     const result = await api(path, fields, key);
@@ -2627,6 +2676,44 @@ byId('schedule-form').addEventListener('submit', async (event) => {
 for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => byId(close.dataset.close).close());
 }
+let pwaInstallPrompt = null;
+function renderPwaPanel() {
+  const button = byId('pwa-install');
+  const status = byId('pwa-status');
+  if (!button || !status) return;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  button.hidden = !pwaInstallPrompt || standalone;
+  if (standalone) status.textContent = '当前已在独立应用窗口中运行。';
+  else if (pwaInstallPrompt) status.textContent = '浏览器支持直接安装。';
+  else if (!window.isSecureContext) status.textContent = '安装与离线缓存需要安全上下文：请使用 127.0.0.1 / localhost 的本机地址，或 HTTPS 远程入口。';
+  else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) status.textContent = '在 Safari 的「分享」菜单中选择「添加到主屏幕」。';
+  else if (/firefox/i.test(navigator.userAgent)) status.textContent = 'Firefox 桌面版暂不支持安装提示；可在 Chrome / Edge 打开此本机地址后安装。';
+  else status.textContent = '如果浏览器没有显示安装提示，请使用地址栏或浏览器菜单中的「安装应用」/「添加到主屏幕」。';
+}
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  pwaInstallPrompt = event;
+  renderPwaPanel();
+});
+window.addEventListener('appinstalled', () => {
+  pwaInstallPrompt = null;
+  renderPwaPanel();
+});
+byId('pwa-install').addEventListener('click', async () => {
+  if (!pwaInstallPrompt) return;
+  const prompt = pwaInstallPrompt;
+  pwaInstallPrompt = null;
+  prompt.prompt();
+  try { await prompt.userChoice; } catch { /* The browser may cancel the prompt. */ }
+  renderPwaPanel();
+});
+renderPwaPanel();
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+window.addEventListener('online', () => { void refresh(true); });
 renderDetail();
 const access = new URLSearchParams(location.hash.slice(1)).get('access');
 if (access) history.replaceState(null, '', location.pathname);

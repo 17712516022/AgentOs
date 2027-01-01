@@ -4,6 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent OS · 我的工作</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#f7f8fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101114" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Agent OS">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -42,6 +51,7 @@
       </header>
       <p class="notice" id="restore-inspection" hidden>当前为恢复副本检查模式。核对记录并停止原实例后，可用 --activate-restored 启动以接管。</p>
       <p class="notice" id="notice" role="status" hidden></p>
+      <p class="notice" id="offline-banner" role="status" hidden></p>
       <div id="work">
         <section class="setup-panel" id="first-run" aria-labelledby="first-run-title" hidden>
           <h2 id="first-run-title">开始使用工作台</h2>
@@ -180,6 +190,12 @@
             <button type="button" id="backup-create" class="quiet" disabled>创建备份</button>
             <p id="backup-status" role="status"></p>
             <div id="backup-list"></div>
+          </section>
+          <section id="pwa-panel">
+            <h2>安装为桌面 / 移动应用</h2>
+            <p class="field-note">可安装为独立窗口应用（PWA）。页面与数据仍由本机 Core 提供；离线时只显示只读快照或离线说明。</p>
+            <button type="button" id="pwa-install" class="quiet" hidden>安装应用</button>
+            <p id="pwa-status" class="field-note" role="status">正在检查安装支持…</p>
           </section>
         </div>
         <div>

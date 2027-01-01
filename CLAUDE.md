@@ -23,3 +23,4 @@ pnpm dev（tsx watch）/ pnpm start / pnpm build
 - Windows PowerShell 5.1 读取无 BOM 的 UTF-8 `.ps1` 会按本地代码页解析导致中文乱码或语法错误 → 启动/安装脚本保存为 UTF-8 with BOM；隐藏启动 Node 时把 stdin/stdout/stderr 重定向到数据目录文件，避免子进程继承调用方管道。
 - 新增 SQLite 迁移后 `test/storage-m1.test.ts` 用 `SCHEMA_VERSION - 3` 模拟旧 schema 会漂移（期望版本随迁移数变化） → 固定模拟版本号并补齐该版本之后新表的 DROP 列表。
 - Claude Code 的 `--tools ""` 只限制内置工具、不禁用 MCP；在 `--permission-mode dontAsk` 下还要用 `--allowedTools "mcp__agent_os__*"` 自动放行工具调用。Codex 在 `-a never` 下需要 MCP 工具带 `readOnlyHint` 才不会被拒绝。
+- PWA 的 `manifest.webmanifest`、`sw.js`、图标和离线页必须在登录前可读；CSP 需允许 `img-src` / `manifest-src` / `worker-src`，Service Worker 只缓存同源外壳、不拦截 `/api/`，改动外壳资源后要递增 `sw.js` 的缓存版本。

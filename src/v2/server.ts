@@ -185,6 +185,14 @@ export async function listen(workbench: Workbench, port: number, options: Listen
     ['/', 'index.html', 'text/html'],
     ['/app.js', 'app.js', 'text/javascript'],
     ['/style.css', 'style.css', 'text/css'],
+    ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json'],
+    ['/sw.js', 'sw.js', 'text/javascript'],
+    ['/offline.html', 'offline.html', 'text/html'],
+    ['/icons/favicon-32.png', 'icons/favicon-32.png', 'image/png'],
+    ['/icons/apple-touch-icon.png', 'icons/apple-touch-icon.png', 'image/png'],
+    ['/icons/icon-192.png', 'icons/icon-192.png', 'image/png'],
+    ['/icons/icon-512.png', 'icons/icon-512.png', 'image/png'],
+    ['/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png', 'image/png'],
   ].map(async ([route, file, mime]) => [route, {
     mime,
     bytes: await readFile(new URL('./public/' + file, import.meta.url)).catch(() =>
@@ -205,7 +213,7 @@ export async function listen(workbench: Workbench, port: number, options: Listen
     response.setHeader('X-Request-Id', requestId);
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
-    response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' ws://${host}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+    response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' ws://${host}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
     try {
       if (request.headers.host !== host) throw new CoreError(403, '只能从本机工作台地址访问', 'invalid_host');
       const method = request.method;
@@ -239,7 +247,9 @@ export async function listen(workbench: Workbench, port: number, options: Listen
       if (method !== 'GET' && method !== 'POST') throw new CoreError(405, '请求方式不受支持');
       const file = method === 'GET' && staticFiles.get(path);
       if (file) {
-        response.writeHead(200, { 'Content-Type': file.mime + '; charset=utf-8' });
+        response.setHeader('Cache-Control', 'no-cache');
+        response.writeHead(200, { 'Content-Type': file.mime +
+          (file.mime.startsWith('text/') || file.mime.endsWith('json') ? '; charset=utf-8' : '') });
         response.end(file.bytes);
         return;
       }
