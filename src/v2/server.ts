@@ -72,6 +72,9 @@ const Input = {
   workflowAction: z.object({
     command: z.enum(['approve', 'reject']), nodeKey: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   }).strict(),
+  idea: z.object({
+    body: z.string().trim().min(1).max(4_000), projectId: id.optional(),
+  }).strict(),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -162,7 +165,7 @@ function auditOperation(path: string): AuditOperation {
     switch (operation) {
       case 'login': case 'projects': case 'tasks': case 'approvals': case 'schedules':
       case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories': case 'mcp':
-      case 'workflows': case 'workflow-runs':
+      case 'workflows': case 'workflow-runs': case 'ideas':
         return operation === 'team-runs' ? 'teams' : operation === 'workflow-runs' ? 'workflows' : operation;
     }
   }
@@ -307,6 +310,27 @@ export async function listen(workbench: Workbench, port: number, options: Listen
           archived === null ? null : archived === 'true', offset));
       } else if (method === 'GET' && path === '/api/v1/office') {
         send(response, 200, workbench.office());
+      } else if (method === 'GET' && path === '/api/v1/ideas') {
+        const query = new URL(request.url ?? '/', origin).searchParams;
+        const project = query.get('project');
+        if ([...query.keys()].some((key) => key !== 'project') ||
+            (project !== null && !id.safeParse(project).success)) throw new CoreError(422, '创意筛选无效');
+        send(response, 200, { ideas: workbench.listIdeas(project) });
+      } else if (method === 'POST' && path === '/api/v1/ideas') {
+        const input = await body(request, Input.idea);
+        send(response, 201, workbench.createIdea(input.body, input.projectId));
+      } else if (method === 'POST' && /^\/api\/v1\/ideas\/[0-9a-f-]+\/convert$/.test(path)) {
+        const ideaId = path.slice('/api/v1/ideas/'.length, -'/convert'.length);
+        if (!id.safeParse(ideaId).success) throw new CoreError(404, '创意不存在');
+        const input = await body(request, Input.task);
+        const result = workbench.convertIdea(ideaId, input);
+        send(response, result.alreadyConverted ? 200 : 201, result);
+      } else if (method === 'GET' && path === '/api/v1/briefing') {
+        const query = new URL(request.url ?? '/', origin).searchParams;
+        if ([...query.keys()].some((key) => key !== 'date')) throw new CoreError(422, '简报筛选无效');
+        const date = query.get('date');
+        if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new CoreError(422, '简报日期格式应为 YYYY-MM-DD');
+        send(response, 200, workbench.briefing(date ?? undefined));
       } else if (method === 'GET' && path === '/api/v1/audit') {
         const query = new URL(request.url ?? '/', origin).searchParams;
         const limit = Number(query.get('limit') ?? 25);

@@ -1127,6 +1127,173 @@ export class Workbench {
     };
   }
 
+  listIdeas(projectId: string | null = null) {
+    return this.db.prepare(`
+      SELECT i.id, i.project_id AS projectId, p.name AS projectName, i.body, i.source, i.state,
+        i.converted_task_id AS convertedTaskId, t.title AS convertedTaskTitle, t.state AS convertedTaskState,
+        i.created_at AS createdAt, i.updated_at AS updatedAt
+      FROM m10_creative_inbox i LEFT JOIN projects p ON p.id=i.project_id
+      LEFT JOIN tasks t ON t.id=i.converted_task_id
+      WHERE (? IS NULL OR i.project_id=?)
+      ORDER BY i.created_at DESC, i.id DESC LIMIT 200
+    `).all(projectId, projectId);
+  }
+
+  createIdea(body: string, projectId?: string | null) {
+    const text = body.trim();
+    if (!text || text.length > 4_000) throw new CoreError(422, '创意内容须为 1 到 4000 字');
+    if (projectId) this.activeProject(projectId);
+    const id = randomUUID();
+    const now = this.now();
+    this.storage.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO m10_creative_inbox
+          (id, project_id, body, source, state, converted_task_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'web', 'draft', NULL, ?, ?)
+      `).run(id, projectId ?? null, text, now, now);
+      if (projectId) this.event('idea.created', { project_id: projectId });
+    });
+    return { id };
+  }
+
+  convertIdea(ideaId: string, input: TaskInput) {
+    const idea = this.db.prepare(`
+      SELECT id, project_id, state, converted_task_id FROM m10_creative_inbox WHERE id=?
+    `).get(ideaId) as { id: string; project_id: string | null; state: string; converted_task_id: string | null } | undefined;
+    if (!idea) throw new CoreError(404, '创意不存在');
+    if (idea.state === 'converted' && idea.converted_task_id) {
+      return { id: idea.converted_task_id, ideaId, alreadyConverted: true };
+    }
+    if (idea.project_id && idea.project_id !== input.projectId) {
+      throw new CoreError(422, '创意已绑定其他项目');
+    }
+    const taskId = this.storage.transaction(() => {
+      const id = this.enqueue(input, 'idea:' + ideaId);
+      this.db.prepare(`
+        UPDATE m10_creative_inbox SET state='converted', converted_task_id=?, project_id=COALESCE(project_id, ?), updated_at=?
+        WHERE id=?
+      `).run(id, input.projectId, this.now(), ideaId);
+      this.event('idea.converted', { project_id: input.projectId, task_id: id });
+      return id;
+    });
+    this.kick();
+    return { id: taskId, ideaId, alreadyConverted: false };
+  }
+
+  briefing(date?: string) {
+    const now = this.now();
+    let year: number;
+    let month: number;
+    let day: number;
+    if (date !== undefined) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+      if (!match) throw new CoreError(422, '简报日期格式应为 YYYY-MM-DD');
+      year = Number(match[1]);
+      month = Number(match[2]);
+      day = Number(match[3]);
+      const check = new Date(year, month - 1, day);
+      if (check.getFullYear() !== year || check.getMonth() !== month - 1 || check.getDate() !== day) {
+        throw new CoreError(422, '简报日期无效');
+      }
+    } else {
+      const current = new Date(now);
+      year = current.getFullYear();
+      month = current.getMonth() + 1;
+      day = current.getDate();
+    }
+    const start = new Date(year, month - 1, day).getTime();
+    const end = new Date(year, month - 1, day + 1).getTime();
+    const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const nonChild = `
+      NOT EXISTS (SELECT 1 FROM m3_reviews WHERE child_task_id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id=t.id)
+    `;
+    const completed = this.db.prepare(`
+      SELECT t.id, t.title, t.project_id AS projectId, p.name AS projectName, e.occurred_at AS completedAt,
+        (SELECT json_extract(d.evidence_json, '$.summary')
+         FROM task_runs r JOIN m2_runs d ON d.run_id=r.id
+         WHERE r.task_id=t.id AND r.state='succeeded' ORDER BY r.attempt_no DESC, r.rowid DESC LIMIT 1) AS summary
+      FROM events e JOIN tasks t ON t.id=e.task_id JOIN projects p ON p.id=t.project_id
+      WHERE e.type='task.completed' AND t.state='completed' AND e.occurred_at >= ? AND e.occurred_at < ?
+        AND ${nonChild}
+      ORDER BY e.occurred_at DESC, e.seq DESC
+    `).all(start, end) as { id: string; title: string; projectId: string; projectName: string;
+      completedAt: number; summary: string | null }[];
+    const awaitingAcceptance = this.outcomes(null, 'review_required', false, 0).items.map((item) => ({
+      id: item.id, title: item.title, projectId: item.projectId, projectName: item.projectName, summary: item.summary,
+    }));
+    const failed = this.db.prepare(`
+      SELECT t.id, t.title, t.project_id AS projectId, p.name AS projectName, d.error, d.ended_at AS endedAt
+      FROM tasks t JOIN projects p ON p.id=t.project_id
+      JOIN task_runs r ON r.id=(
+        SELECT id FROM task_runs WHERE task_id=t.id ORDER BY attempt_no DESC, rowid DESC LIMIT 1
+      )
+      JOIN m2_runs d ON d.run_id=r.id
+      WHERE t.state='failed' AND ${nonChild}
+      ORDER BY d.ended_at DESC, t.id DESC LIMIT 20
+    `).all() as { id: string; title: string; projectId: string; projectName: string; error: string | null; endedAt: number | null }[];
+    const decisions = this.decisions(null, null, 0).items as {
+      kind: string; title: string; project_name: string; task_id: string;
+    }[];
+    const stateCounts = this.db.prepare(`
+      SELECT t.state, COUNT(*) AS n FROM tasks t
+      WHERE t.state IN ('running', 'starting', 'queued', 'blocked') AND ${nonChild}
+      GROUP BY t.state
+    `).all() as { state: string; n: number }[];
+    const byState = new Map(stateCounts.map((row) => [row.state, Number(row.n)]));
+    const draftIdeas = Number((this.db.prepare("SELECT COUNT(*) AS n FROM m10_creative_inbox WHERE state='draft'")
+      .get() as { n: number }).n);
+    const counts = {
+      completed: completed.length, awaitingAcceptance: awaitingAcceptance.length, failed: failed.length,
+      decisions: decisions.length, running: byState.get('running') ?? 0, starting: byState.get('starting') ?? 0,
+      queued: byState.get('queued') ?? 0, blocked: byState.get('blocked') ?? 0, draftIdeas,
+    };
+    const nextSteps: string[] = [];
+    if (decisions.length) nextSteps.push(`处理 ${decisions.length} 项待决策（方案确认、写入审批或成果验收）。`);
+    if (awaitingAcceptance.length) nextSteps.push(`验收 ${awaitingAcceptance.length} 项待验收成果。`);
+    if (failed.length) nextSteps.push(`检查 ${failed.length} 项失败任务，并决定是否返工。`);
+    if (counts.blocked) nextSteps.push(`检查 ${counts.blocked} 项被阻塞或需要介入的任务。`);
+    if (draftIdeas) nextSteps.push(`有 ${draftIdeas} 条创意草稿等待转为任务。`);
+    if (!nextSteps.length) nextSteps.push(completed.length
+      ? `今日已验收 ${completed.length} 项成果，可以规划下一步。` : '暂无需要立即处理的事项，可以从一条创意开始。');
+    const clean = (value: unknown, max = 240) => {
+      const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+      return text.length > max ? text.slice(0, max) + '…' : text;
+    };
+    const kindLabels: Record<string, string> = { approval: '写入审批', plan: '方案确认', review: '成果验收' };
+    const markdown = [
+      `# Agent OS 每日简报 · ${dateKey}`,
+      '',
+      `生成时间：${new Date(now).toLocaleString('zh-CN')}`,
+      '',
+      `## 今日已验收成果（${completed.length}）`,
+      ...(completed.length ? completed.map((task) =>
+        `- [${task.projectName}] ${task.title}${task.summary ? ' — ' + clean(task.summary) : ''}`) : ['- 无']),
+      '',
+      `## 待验收（${awaitingAcceptance.length}）`,
+      ...(awaitingAcceptance.length ? awaitingAcceptance.map((task) =>
+        `- [${task.projectName}] ${task.title}${task.summary ? ' — ' + clean(task.summary) : ''}`) : ['- 无']),
+      '',
+      `## 失败任务（${failed.length}）`,
+      ...(failed.length ? failed.map((task) =>
+        `- [${task.projectName}] ${task.title}${task.error ? ' — ' + clean(task.error) : ''}`) : ['- 无']),
+      '',
+      `## 待决策（${decisions.length}）`,
+      ...(decisions.length ? decisions.map((item) =>
+        `- [${kindLabels[item.kind] ?? item.kind}] ${item.title}（${item.project_name}）`) : ['- 无']),
+      '',
+      `## 进行中`,
+      `- 运行中 ${counts.running + counts.starting} · 排队中 ${counts.queued} · 需要介入 ${counts.blocked} · 创意草稿 ${draftIdeas}`,
+      '',
+      '## 下一步',
+      ...nextSteps.map((step, index) => `${index + 1}. ${step}`),
+    ].join('\n');
+    return {
+      date: dateKey, windowStart: start, windowEnd: end, generatedAt: now,
+      completed, awaitingAcceptance, failed, decisions, counts, nextSteps, markdown,
+    };
+  }
+
   private validatedWorkflowGraph(projectId: string, input: unknown) {
     let graph: WorkflowGraph;
     try { graph = parseWorkflowGraph(input); }

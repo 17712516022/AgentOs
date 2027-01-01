@@ -54,6 +54,7 @@ Windows 使用 `pnpm start:v2 --allow D:\repos`，或使用[免终端启动](#wi
 | 工作流 | 版本化 DAG 编排 Agent 任务与人工审批节点：并行分支、依赖汇合、失败或跳过策略、触发幂等和运行记录；工作流页提供分层流程图和节点表单编辑器。见 [工作流](docs/v2/23-Workflow-Studio.md) |
 | 桌面与移动端（PWA） | 可安装为独立窗口应用；设置页安装入口；Service Worker 外壳缓存和离线页；离线只读概览快照与自动重连。见 [PWA](docs/v2/24-PWA-Desktop-Mobile.md) |
 | 数字办公室 | 真实 Agent 固定工位、当前任务计数、交付台、决策区和最近事件；支持静态模式、页面隐藏暂停和 reduced-motion。见 [数字办公室](docs/v2/25-Digital-Office.md) |
+| 创意与简报 | 灵感先存为草稿，手动确认后转为普通任务；每日简报按真实任务、验收、失败和待决策记录生成，支持复制/下载 Markdown。见 [创意与简报](docs/v2/26-Creative-Inbox-and-Briefing.md) |
 | 决策与审批 | 决策页汇总待确认方案、写入审批和待验收成果；写入前可要求审批，支持摘要校验、过期和权限拒绝审计 |
 | 定时任务 | 一次性、固定间隔和 Cron；可绑定项目 Agent 或执行器并固定配置版本；记录跳过原因和执行历史 |
 | 数据与恢复 | SQLite WAL、显式迁移、在线备份、独立目录恢复和检查模式；后台清理旧会话副本、历史和旧备份 |
@@ -94,6 +95,7 @@ pnpm start:v2 --allow D:\repos
 - [工作流](docs/v2/23-Workflow-Studio.md)
 - [桌面与移动端（PWA）](docs/v2/24-PWA-Desktop-Mobile.md)
 - [数字办公室](docs/v2/25-Digital-Office.md)
+- [创意与简报](docs/v2/26-Creative-Inbox-and-Briefing.md)
 
 <a id="quick-start"></a>
 
@@ -430,7 +432,7 @@ agent-os/
 | `pnpm start:v2` | 2.0 本机工作台，源码模式启动 |
 | `pnpm agentos:v2` | 2.0 本机 CLI（`--help` 查看命令） |
 | `pnpm storage:v2` | 2.0 数据迁移、备份、恢复和清理 |
-| `pnpm test` | 运行 Node.js 自动测试（当前 102 项） |
+| `pnpm test` | 运行 Node.js 自动测试（当前 104 项） |
 | `pnpm build` | 使用 TypeScript 编译到 `dist/` |
 | `pnpm probe:cli` | 格式化标准输入中的 CLI JSONL 事件 |
 | `pnpm probe:tool` | 验证 1.x Agent OS MCP 工具调用解析 |
@@ -490,8 +492,9 @@ pnpm storage:v2 prune --source ~/.local/share/agentos-v2 \
 - 工作流第一版只支持 Agent 与人工审批节点、并行分支、汇合、版本和失败/跳过策略；没有条件表达式、通知节点、循环、自动重试、运行取消或子工作流。硬件设备和原生桌面/移动封装尚未实现；团队流程是固定的产品→开发→审查流程。
 - 桌面与移动端已有可安装 PWA、离线只读概览快照和离线说明页；没有推送通知、后台同步、离线提交或内置 HTTPS 远程接入。
 - 数字办公室是二维 DOM/CSS 工作室，不是 3D 场景；没有角色皮肤、移动路径、会议室、低画质档位或独立 Office 事件订阅。
+- 创意与简报支持 Web 草稿、手动转任务和按需生成每日简报；不支持按计划生成/推送、历史归档、草稿编辑/删除/附件，日期使用 Core 本机时区。
 - 数据库是单机单进程 SQLite；不提供多实例写入或分布式调度。当前没有生产级指标、告警和多用户权限模型。
-- 任务依赖表单、记忆页和成果中心未重新做浏览器端到端复跑，只完成了脚本语法检查；工作流页、PWA 安装/离线/恢复网络和数字办公室通过无头 Chrome 冒烟。
+- 任务依赖表单、记忆页和成果中心未重新做浏览器端到端复跑，只完成了脚本语法检查；工作流页、PWA 安装/离线/恢复网络、数字办公室和创意简报通过无头 Chrome 冒烟。
 
 ### 1.x 飞书模式
 

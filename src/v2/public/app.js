@@ -3,7 +3,8 @@ const byId = (id) => document.getElementById(id);
 const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
   memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0,
   workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null,
-  offlineSnapshot: null, lastSyncedAt: 0, office: null, officeRequest: 0, officeStatic: false };
+  offlineSnapshot: null, lastSyncedAt: 0, office: null, officeRequest: 0, officeStatic: false,
+  ideas: [], briefing: null, ideaRequest: 0, ideaConvertId: null };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -30,6 +31,7 @@ const eventLabels = { 'team.run_created': '团队任务创建', 'plan.generating
   'workflow.node_rejected': '人工审批被拒绝', 'workflow.node_completed': '工作流节点完成',
   'workflow.node_failed': '工作流节点失败', 'workflow.node_skipped': '工作流节点已跳过',
   'workflow.completed': '工作流完成', 'workflow.failed': '工作流失败',
+  'idea.created': '记录创意', 'idea.converted': '创意转为任务',
   'memory.created': '新增记忆', 'memory.deleted': '删除记忆', 'memory.recorded': '已记录长期记忆' };
 
 function el(tag, text, className) {
@@ -101,6 +103,7 @@ function show(view) {
   const views = [
     ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
     ['office', 'office-nav', '办公室', '观察真实 Agent、当前 Run、待验收成果和最近事件。'],
+    ['ideas', 'idea-nav', '创意与简报', '保存灵感草稿并手动转为任务，同时从真实任务与交付记录生成每日简报。'],
     ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
     ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
     ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
@@ -123,7 +126,7 @@ function show(view) {
   const detail = byId('detail');
   const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office', 'ideas'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -831,6 +834,110 @@ function renderOffice() {
     if (event.taskId) line.append(button(event.taskTitle ?? event.taskId, () => selectTask(event.taskId), 'quiet'));
     activityRoot.append(line);
   }
+}
+async function refreshIdeas() {
+  if (state.view !== 'ideas') return;
+  const request = (state.ideaRequest ?? 0) + 1;
+  state.ideaRequest = request;
+  try {
+    const [ideasResult, briefingResult] = await Promise.all([api('/ideas'), api('/briefing')]);
+    if (state.view !== 'ideas' || state.ideaRequest !== request) return;
+    state.ideas = ideasResult.ideas;
+    state.briefing = briefingResult;
+    byId('idea-status').textContent = '';
+    byId('briefing-status').textContent = '生成于 ' + new Date(briefingResult.generatedAt).toLocaleString();
+    renderIdeas();
+    renderBriefing();
+  } catch (error) {
+    if (state.view === 'ideas' && state.ideaRequest === request) {
+      byId('idea-status').textContent = error.message;
+      byId('briefing-status').textContent = '暂时无法生成简报。';
+    }
+  }
+}
+function renderIdeas() {
+  byId('idea-save').disabled = Boolean(state.overview?.inspection);
+  const root = byId('idea-list');
+  root.replaceChildren();
+  if (!state.ideas.length) {
+    root.append(el('p', '还没有创意草稿。先记下一条灵感，确认后再转为任务。', 'empty'));
+    return;
+  }
+  for (const idea of state.ideas) {
+    const entry = el('article', undefined, 'idea-entry');
+    entry.append(el('p', idea.body, 'idea-body'));
+    const meta = [idea.projectName ?? '未指定项目', idea.state === 'converted' ? '已转为任务' : '草稿',
+      new Date(idea.createdAt).toLocaleString()];
+    entry.append(el('p', meta.join(' · '), 'field-note'));
+    const actions = el('div', undefined, 'actions');
+    if (idea.state === 'draft') {
+      const convert = button('转为任务', () => openTaskForm(null, idea), 'quiet');
+      convert.disabled = Boolean(state.overview?.inspection);
+      actions.append(convert);
+    }
+    if (idea.convertedTaskId) actions.append(button('查看任务', () => selectTask(idea.convertedTaskId), 'quiet'));
+    if (actions.childNodes.length) entry.append(actions);
+    root.append(entry);
+  }
+}
+function briefingTaskRows(items, stateClass, stateLabel, detailKey, emptyText) {
+  const list = el('div');
+  if (!items.length) {
+    list.append(el('p', emptyText, 'empty'));
+    return list;
+  }
+  for (const item of items) {
+    const row = button(undefined, () => selectTask(item.id), 'row');
+    row.append(el('strong', item.title), el('span', stateLabel, 'state ' + stateClass),
+      el('span', [item.projectName, item[detailKey]].filter(Boolean).join(' · '), 'row-meta'));
+    list.append(row);
+  }
+  return list;
+}
+function renderBriefing() {
+  const root = byId('briefing-body');
+  root.replaceChildren();
+  const data = state.briefing;
+  byId('briefing-copy').disabled = !data;
+  byId('briefing-download').disabled = !data;
+  if (!data) return;
+  const counts = data.counts ?? {};
+  const summary = el('div', undefined, 'briefing-counts');
+  const tiles = [
+    ['已验收', counts.completed ?? 0], ['待验收', counts.awaitingAcceptance ?? 0],
+    ['失败', counts.failed ?? 0], ['待决策', counts.decisions ?? 0],
+    ['运行 / 排队', (counts.running ?? 0) + (counts.starting ?? 0) + (counts.queued ?? 0)],
+    ['创意草稿', counts.draftIdeas ?? 0],
+  ];
+  for (const [label, value] of tiles) {
+    const tile = el('div', undefined, 'briefing-count');
+    tile.append(el('strong', value), el('span', label, 'field-note'));
+    summary.append(tile);
+  }
+  root.append(summary);
+  const section = (title, content) => {
+    const block = el('section', undefined, 'briefing-section');
+    block.append(el('h3', title), content);
+    return block;
+  };
+  root.append(section('今日已验收成果（' + data.completed.length + '）',
+    briefingTaskRows(data.completed, 'completed', '已验收', 'summary', '今日暂无已验收成果。')));
+  root.append(section('待验收（' + data.awaitingAcceptance.length + '）',
+    briefingTaskRows(data.awaitingAcceptance, 'review_required', '待验收', 'summary', '暂无待验收成果。')));
+  root.append(section('失败任务（' + data.failed.length + '）',
+    briefingTaskRows(data.failed, 'failed', '失败', 'error', '暂无失败任务。')));
+  const decisions = el('div');
+  if (!data.decisions.length) decisions.append(el('p', '暂无待处理决策。', 'empty'));
+  for (const item of data.decisions) {
+    const row = button(undefined, () => selectTask(item.task_id, 'decisions'), 'row');
+    row.append(el('strong', item.title), el('span', officeDecisionLabels[item.kind] ?? item.kind, 'field-note'),
+      el('span', item.project_name, 'row-meta'));
+    decisions.append(row);
+  }
+  root.append(section('待决策（' + data.decisions.length + '）', decisions));
+  const steps = el('ol');
+  for (const step of data.nextSteps) steps.append(el('li', step));
+  root.append(section('下一步', steps));
 }
 function renderProjects() {
   const root = byId('project-list');
@@ -2006,6 +2113,11 @@ function renderOverview(previous) {
     outcomePicker.replaceChildren(new Option('全部项目', ''),
       ...overview.projects.map((project) => new Option(project.name, project.id)));
     if (overview.projects.some((project) => project.id === outcomeProject)) outcomePicker.value = outcomeProject;
+    const ideaPicker = byId('idea-project');
+    const ideaProject = ideaPicker.value;
+    ideaPicker.replaceChildren(new Option('未指定项目', ''),
+      ...overview.projects.map((project) => new Option(project.name, project.id)));
+    if (overview.projects.some((project) => project.id === ideaProject)) ideaPicker.value = ideaProject;
   }
   if (runtimesChanged) {
     const picker = byId('schedule-runtime');
@@ -2105,6 +2217,7 @@ async function fetchOverview() {
     if (state.view === 'memories') await loadMemories();
     if (state.view === 'workflows') await refreshWorkflows();
     if (state.view === 'office') await refreshOffice();
+    if (state.view === 'ideas') await refreshIdeas();
     if (taskId) {
       try {
         const latest = await api('/tasks/' + taskId);
@@ -2452,6 +2565,7 @@ byId('team-run-form').addEventListener('submit', async (event) => {
 });
 byId('work-nav').addEventListener('click', () => show('work'));
 byId('office-nav').addEventListener('click', () => show('office'));
+byId('idea-nav').addEventListener('click', () => show('ideas'));
 byId('decision-nav').addEventListener('click', () => show('decisions'));
 byId('outcome-nav').addEventListener('click', () => show('outcomes'));
 byId('workflow-nav').addEventListener('click', () => show('workflows'));
@@ -2461,6 +2575,38 @@ byId('office-static').addEventListener('change', (event) => {
   state.officeStatic = event.currentTarget.checked;
   try { localStorage.setItem('agentos.office.static', state.officeStatic ? '1' : '0'); } catch { /* Storage may be unavailable. */ }
   updateOfficeMotion();
+});
+byId('idea-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const errorNode = byId('idea-error');
+  errorNode.textContent = '';
+  const projectId = byId('idea-project').value;
+  const submit = byId('idea-save');
+  submit.disabled = true;
+  try {
+    await api('/ideas', { body: form.elements.body.value.trim(), ...(projectId ? { projectId } : {}) });
+    form.reset();
+    notice('创意草稿已保存。');
+    await refreshIdeas();
+  } catch (error) {
+    errorNode.textContent = error.message;
+  } finally {
+    submit.disabled = Boolean(state.overview?.inspection);
+  }
+});
+byId('briefing-refresh').addEventListener('click', () => { if (state.view === 'ideas') void refreshIdeas(); });
+byId('briefing-copy').addEventListener('click', async () => {
+  if (!state.briefing) return;
+  try {
+    await navigator.clipboard.writeText(state.briefing.markdown);
+    notice('简报 Markdown 已复制。');
+  } catch {
+    notice('浏览器不允许访问剪贴板，可改为下载 Markdown。');
+  }
+});
+byId('briefing-download').addEventListener('click', () => {
+  if (state.briefing) downloadText('agentos-briefing-' + state.briefing.date + '.md', state.briefing.markdown);
 });
 byId('workflow-create').addEventListener('click', () => openWorkflowEditor(null));
 byId('workflow-add-node').addEventListener('click', () => addWorkflowNodeEditor({
@@ -2673,11 +2819,16 @@ byId('task-file-picker').addEventListener('toggle', (event) => {
 byId('task-form').elements.paths.addEventListener('input', syncTaskFiles);
 byId('task-session').addEventListener('change', renderTaskPolicy);
 byId('task-agent').addEventListener('change', renderTaskPolicy);
-function openTaskForm(session) {
+function openTaskForm(session, idea = null) {
   const projects = taskProjects();
-  if (!projects.length || !state.overview.runtime.available) return;
+  if (!projects.length || !state.overview.runtime.available) {
+    notice(!projects.length ? '请先注册并授权一个项目。' : '当前没有可用执行器，请先在设置中检查。');
+    return;
+  }
   const form = byId('task-form');
   form.reset();
+  state.ideaConvertId = idea?.id ?? null;
+  byId('compose-title').textContent = idea ? '将创意转为任务' : '新建任务';
   state.pickedTaskPaths = new Set();
   state.taskFilePage = undefined;
   byId('task-file-picker').open = false;
@@ -2685,6 +2836,13 @@ function openTaskForm(session) {
   form.elements.runtimeId.replaceChildren(...runtimeOptions()
     .filter((runtime) => runtime.available).map((runtime) => new Option(runtime.label, runtime.id)));
   if (session) form.elements.projectId.value = session.project_id;
+  else if (idea?.projectId && projects.some((project) => project.id === idea.projectId)) {
+    form.elements.projectId.value = idea.projectId;
+  }
+  if (idea) {
+    form.elements.title.value = idea.body.trim().split(/\r?\n/)[0].slice(0, 120);
+    form.elements.description.value = idea.body;
+  }
   if (!session && !state.overview.tasks.length) form.elements.requireApproval.checked = true;
   renderTaskChoices();
   if (session) form.elements.sessionId.value = session.id;
@@ -2727,8 +2885,11 @@ byId('task-form').addEventListener('submit', async (event) => {
   const submit = form.querySelector('[type=submit]');
   submit.disabled = true;
   try {
-    const { id } = await api('/tasks', input, state.submission.key);
-    notice();
+    const converting = state.ideaConvertId;
+    const { id } = await api(converting ? '/ideas/' + converting + '/convert' : '/tasks', input, state.submission.key);
+    state.ideaConvertId = null;
+    byId('compose-title').textContent = '新建任务';
+    notice(converting ? '创意已转为任务。' : '');
     byId('task-dialog').close();
     await refresh(true);
     await selectTask(id);

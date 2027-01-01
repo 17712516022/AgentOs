@@ -539,6 +539,21 @@ const migrations = [
     UNIQUE (workflow_run_id, node_key)
   ) STRICT;
   `,
+  `
+  CREATE TABLE m10_creative_inbox (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT REFERENCES projects(id),
+    body TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('web')),
+    state TEXT NOT NULL CHECK (state IN ('draft', 'converted')),
+    converted_task_id TEXT REFERENCES tasks(id),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK ((state = 'converted' AND converted_task_id IS NOT NULL)
+      OR (state = 'draft' AND converted_task_id IS NULL))
+  ) STRICT;
+  CREATE INDEX m10_creative_inbox_by_state ON m10_creative_inbox(state, created_at DESC);
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

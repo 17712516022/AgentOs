@@ -60,7 +60,7 @@
 ## 验证
 
 - `test/office.test.ts`：创建一个开发 Agent 并提交真实任务，验证 `/api/v1/office` 返回 Agent 的名称、角色、项目和 Runtime，任务含 Agent 绑定、`running` 与 `runState`，最近事件包含 `run.started`；任务到待验收后决策包含 `review`，验收后状态为 `completed` 且事件包含 `task.completed`；无 Agent 的任务返回 `agentId: null`。
-- 全量测试 102 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
+- 全量测试 104 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
 - 隔离无头 Chrome 冒烟通过：办公室页显示「开发甲 · 工作中」和「审查乙 · 待命」两个真实工位，交付台与决策区包含待验收任务，最近事件显示真实队列/开始/完成/验收事件；从工位任务进入真实任务详情后返回；静态模式开关生效并写入 localStorage；未捕获脚本异常。
 - 未验证真实手机/桌面安装后的办公室，也未做完整键盘、屏幕阅读器、多浏览器和性能矩阵。
 

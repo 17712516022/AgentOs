@@ -213,3 +213,21 @@ dialog footer { justify-content: flex-end; margin-top: 17px; }
   .office-stations { grid-row: auto; }
   .office-recent-zone { grid-column: auto; }
 }
+
+.idea-layout { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 28px; align-items: start; }
+#idea-form { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px 16px; margin: 12px 0; background: var(--panel); }
+.idea-entry { border-top: 1px solid var(--line); padding: 12px 0; display: grid; gap: 4px; }
+.idea-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.idea-entry .actions { margin: 4px 0 0; }
+#idea-list { margin-top: 8px; }
+#briefing-panel { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--panel); }
+.briefing-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.briefing-count { display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-width: 96px; background: var(--canvas); }
+.briefing-count strong { font-size: 20px; }
+.briefing-section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.briefing-section h3 { font-size: 15px; margin-bottom: 6px; }
+.briefing-section ol, .briefing-section ul { margin: 8px 0 0; padding-left: 22px; display: grid; gap: 4px; }
+#briefing-body .row:first-child { border-top: 0; }
+@media (max-width: 970px) {
+  .idea-layout { grid-template-columns: minmax(0, 1fr); }
+}

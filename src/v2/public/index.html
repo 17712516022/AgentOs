@@ -33,6 +33,7 @@
       <nav aria-label="工作台">
         <button class="nav-item" id="work-nav" aria-current="page">我的工作</button>
         <button class="nav-item" id="office-nav">办公室</button>
+        <button class="nav-item" id="idea-nav">创意</button>
         <button class="nav-item" id="team-nav">团队</button>
         <button class="nav-item" id="decision-nav">决策</button>
         <button class="nav-item" id="outcome-nav">成果</button>
@@ -106,6 +107,35 @@
           <h3 id="office-activity-title">最近事件</h3>
           <div id="office-activity" class="office-activity-list"></div>
         </section>
+      </section>
+      <section id="ideas" hidden aria-label="创意与简报">
+        <div class="idea-layout">
+          <div>
+            <h2>创意收件箱</h2>
+            <p class="field-note">灵感默认保存为草稿，不会直接修改代码。确认后再手动转为任务。</p>
+            <form id="idea-form">
+              <label>所属项目（选填）<select id="idea-project" name="projectId"><option value="">未指定项目</option></select></label>
+              <label>灵感内容<textarea name="body" rows="3" maxlength="4000" required placeholder="记录一个想法、一个问题或一个值得尝试的方向。"></textarea></label>
+              <p id="idea-error" role="alert"></p>
+              <button class="primary" type="submit" id="idea-save">保存草稿</button>
+            </form>
+            <p id="idea-status" role="status" class="field-note"></p>
+            <div id="idea-list"></div>
+          </div>
+          <section id="briefing-panel" aria-labelledby="briefing-title">
+            <div class="section-head">
+              <h2 id="briefing-title">每日简报</h2>
+              <div class="inline-actions">
+                <button type="button" id="briefing-refresh" class="quiet">刷新</button>
+                <button type="button" id="briefing-copy" class="quiet">复制 Markdown</button>
+                <button type="button" id="briefing-download" class="quiet">下载</button>
+              </div>
+            </div>
+            <p class="field-note">依据真实任务与验收记录生成；执行成功但未验收不会计为已交付。</p>
+            <p id="briefing-status" class="field-note" role="status"></p>
+            <div id="briefing-body"></div>
+          </section>
+        </div>
       </section>
       <section id="decisions" hidden aria-label="决策">
         <div class="work-grid" id="decision-board">
