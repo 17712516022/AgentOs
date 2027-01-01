@@ -3,12 +3,12 @@ import type { StorageDatabase } from '../storage/database.js';
 export type DenialReason = 'invalid_host' | 'untrusted_origin' | 'owner_auth_required' | 'invalid_access_code' |
   'legacy_auth_required' | 'project_scope' | 'file_scope' | 'session_scope' |
   'approval_scope' | 'topic_scope' | 'agent_scope' | 'skill_scope' | 'channel_scope' | 'dependency_scope' |
-  'run_token_required';
+  'run_token_required' | 'device_auth_required';
 
 type ActorSource = 'http' | 'websocket' | 'feishu' | 'runtime';
 export type AuditOperation = 'workbench' | 'login' | 'projects' | 'tasks' | 'approvals' | 'mcp' |
   'schedules' | 'legacy_schedules' | 'agents' | 'teams' | 'channels' | 'topics' | 'backups' | 'audit' | 'memories' | 'workflows' | 'subscribe' | 'topic_message' |
-  'status_card' | 'execute' | 'apply_approval' | 'ideas';
+  'status_card' | 'execute' | 'apply_approval' | 'ideas' | 'devices';
 
 const MAX_ENTRIES = 1000;
 

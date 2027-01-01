@@ -81,7 +81,7 @@ CREATE INDEX m10_creative_inbox_by_state ON m10_creative_inbox(state, created_at
 - `test/ideas.test.ts` 两项测试：
   1. 草稿保存不创建任务；列表按项目与状态正确返回；首次转换创建真实任务；重复转换返回同一任务、不新增执行；绑定项目的草稿不能转到其他项目。
 2. 任务执行成功但未验收时 `completed` 仍为 0 且进入待验收；验收后才计入今日已交付并带成果摘要；待验收、失败、待决策、下一步和 Markdown 都来自真实记录；非法日期与未知参数返回 422。
-- 全量测试 104 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
+- 全量测试 105 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js` 通过。
 - 无头 Chrome 冒烟通过：打开「创意与简报」，简报显示真实已验收任务；在页面新建创意草稿，点击「转为任务」后表单预填标题和描述，提交后进入真实任务详情，返回后草稿显示「已转为任务」；未捕获脚本异常。
 
 ## 当前限制

@@ -554,6 +554,32 @@ const migrations = [
   ) STRICT;
   CREATE INDEX m10_creative_inbox_by_state ON m10_creative_inbox(state, created_at DESC);
   `,
+  `
+  CREATE TABLE m11_device_pairing_codes (
+    code_hash TEXT PRIMARY KEY NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  ) STRICT;
+
+  CREATE TABLE m11_devices (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('stackchan','remote','simulator')),
+    firmware TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL CHECK (json_valid(capabilities_json)),
+    state TEXT NOT NULL CHECK (state IN ('pending','confirmed','active','revoked')),
+    claim_hash TEXT,
+    token_hash TEXT,
+    created_at INTEGER NOT NULL,
+    confirmed_at INTEGER,
+    claimed_at INTEGER,
+    last_seen_at INTEGER,
+    revoked_at INTEGER
+  ) STRICT;
+  CREATE INDEX m11_devices_by_state ON m11_devices(state, created_at DESC);
+  CREATE UNIQUE INDEX m11_devices_by_token ON m11_devices(token_hash) WHERE token_hash IS NOT NULL;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;

@@ -4,7 +4,8 @@ const state = { overview: null, id: null, detail: null, view: 'work', submission
   memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0,
   workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null,
   offlineSnapshot: null, lastSyncedAt: 0, office: null, officeRequest: 0, officeStatic: false,
-  ideas: [], briefing: null, ideaRequest: 0, ideaConvertId: null };
+  ideas: [], briefing: null, ideaRequest: 0, ideaConvertId: null,
+  devices: [], deviceRequest: 0, deviceCode: null };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -104,6 +105,7 @@ function show(view) {
     ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
     ['office', 'office-nav', '办公室', '观察真实 Agent、当前 Run、待验收成果和最近事件。'],
     ['ideas', 'idea-nav', '创意与简报', '保存灵感草稿并手动转为任务，同时从真实任务与交付记录生成每日简报。'],
+    ['devices', 'device-nav', '设备', '管理设备配对、确认、凭证和在线状态。'],
     ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
     ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
     ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
@@ -126,7 +128,7 @@ function show(view) {
   const detail = byId('detail');
   const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office', 'ideas'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office', 'ideas', 'devices'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -938,6 +940,90 @@ function renderBriefing() {
   const steps = el('ol');
   for (const step of data.nextSteps) steps.append(el('li', step));
   root.append(section('下一步', steps));
+}
+async function refreshDevices() {
+  if (state.view !== 'devices') return;
+  const request = (state.deviceRequest ?? 0) + 1;
+  state.deviceRequest = request;
+  try {
+    const { devices } = await api('/devices');
+    if (state.view !== 'devices' || state.deviceRequest !== request) return;
+    state.devices = devices;
+    byId('device-status').textContent = '';
+    renderDevices();
+  } catch (error) {
+    if (state.view === 'devices' && state.deviceRequest === request) {
+      byId('device-status').textContent = error.message;
+    }
+  }
+}
+const deviceStateLabels = { pending: '等待确认', confirmed: '已确认 · 等待设备领取凭证',
+  active: '已启用', revoked: '已撤销' };
+const deviceKindLabels = { stackchan: 'StackChan', remote: '遥控器', simulator: '模拟器' };
+function renderDevices() {
+  byId('device-code-create').disabled = Boolean(state.overview?.inspection);
+  byId('device-code-value').textContent = state.deviceCode?.code ?? '';
+  if (state.deviceCode) {
+    byId('device-code-status').textContent = '有效期至 ' + new Date(state.deviceCode.expiresAt).toLocaleTimeString() + '；仅可使用一次。';
+  }
+  const root = byId('device-list');
+  root.replaceChildren();
+  if (!state.devices.length) {
+    root.append(el('p', '还没有设备。先生成配对码，再由设备提交配对请求。', 'empty'));
+    return;
+  }
+  const writable = !state.overview?.inspection;
+  for (const device of state.devices) {
+    const card = el('article', undefined, 'device-card');
+    const head = el('div', undefined, 'status-line');
+    const stateClass = device.state === 'active' ? 'completed' : device.state === 'revoked' ? 'failed' : 'draft';
+    head.append(el('strong', device.name), el('span', deviceStateLabels[device.state] ?? device.state, 'state ' + stateClass));
+    card.append(head);
+    const meta = [deviceKindLabels[device.kind] ?? device.kind, '固件 ' + device.firmware,
+      ...(device.capabilities?.length ? ['能力 ' + device.capabilities.join('、')] : [])];
+    card.append(el('p', meta.join(' · '), 'field-note'));
+    let sync = '';
+    if (device.state === 'active') {
+      sync = device.online ? '在线' : device.lastSeenAt
+        ? '离线 · 最后心跳 ' + new Date(device.lastSeenAt).toLocaleString() : '尚未连接';
+    } else if (device.state === 'confirmed') sync = '等待设备领取凭证';
+    else if (device.state === 'pending') sync = '等待工作台确认';
+    else if (device.state === 'revoked') sync = device.revokedAt ? '撤销于 ' + new Date(device.revokedAt).toLocaleString() : '已撤销';
+    card.append(el('p', '创建 ' + new Date(device.createdAt).toLocaleString() + (sync ? ' · ' + sync : ''), 'field-note'));
+    const actions = el('div', undefined, 'actions');
+    if (writable && device.state === 'pending') {
+      actions.append(button('确认设备', (event) => deviceAction(device, 'confirm', event.currentTarget), 'primary'));
+    }
+    if (writable && ['pending', 'confirmed', 'active'].includes(device.state)) {
+      actions.append(button('撤销', (event) => deviceAction(device, 'revoke', event.currentTarget), 'quiet'));
+    }
+    if (actions.childNodes.length) card.append(actions);
+    root.append(card);
+  }
+}
+async function deviceAction(device, command, trigger) {
+  if (command === 'revoke' && !window.confirm('撤销设备「' + device.name + '」？撤销后设备凭证立即失效。')) return;
+  trigger.disabled = true;
+  try {
+    await api('/devices/' + device.id, { command });
+    notice(command === 'confirm' ? '设备已确认，等待设备领取凭证。' : '设备已撤销。');
+    await refreshDevices();
+  } catch (error) {
+    notice(error.message);
+    trigger.disabled = false;
+  }
+}
+async function createDeviceCode(trigger) {
+  trigger.disabled = true;
+  try {
+    state.deviceCode = await api('/device-pairing-codes', {});
+    notice('配对码已生成，5 分钟内有效。');
+    renderDevices();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    trigger.disabled = Boolean(state.overview?.inspection);
+  }
 }
 function renderProjects() {
   const root = byId('project-list');
@@ -2218,6 +2304,7 @@ async function fetchOverview() {
     if (state.view === 'workflows') await refreshWorkflows();
     if (state.view === 'office') await refreshOffice();
     if (state.view === 'ideas') await refreshIdeas();
+    if (state.view === 'devices') await refreshDevices();
     if (taskId) {
       try {
         const latest = await api('/tasks/' + taskId);
@@ -2566,6 +2653,7 @@ byId('team-run-form').addEventListener('submit', async (event) => {
 byId('work-nav').addEventListener('click', () => show('work'));
 byId('office-nav').addEventListener('click', () => show('office'));
 byId('idea-nav').addEventListener('click', () => show('ideas'));
+byId('device-nav').addEventListener('click', () => show('devices'));
 byId('decision-nav').addEventListener('click', () => show('decisions'));
 byId('outcome-nav').addEventListener('click', () => show('outcomes'));
 byId('workflow-nav').addEventListener('click', () => show('workflows'));
@@ -2576,6 +2664,7 @@ byId('office-static').addEventListener('change', (event) => {
   try { localStorage.setItem('agentos.office.static', state.officeStatic ? '1' : '0'); } catch { /* Storage may be unavailable. */ }
   updateOfficeMotion();
 });
+byId('device-code-create').addEventListener('click', (event) => createDeviceCode(event.currentTarget));
 byId('idea-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;

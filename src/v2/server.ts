@@ -75,6 +75,14 @@ const Input = {
   idea: z.object({
     body: z.string().trim().min(1).max(4_000), projectId: id.optional(),
   }).strict(),
+  deviceCode: z.object({ ttlSeconds: z.number().int().min(60).max(900).optional() }).strict(),
+  devicePair: z.object({
+    code: z.string().trim().min(1).max(32), name: z.string().trim().min(1).max(80),
+    kind: z.enum(['stackchan', 'remote', 'simulator']), firmware: z.string().trim().min(1).max(80),
+    capabilities: z.array(z.string().trim().min(1).max(40)).max(16).optional(),
+  }).strict(),
+  deviceClaim: z.object({ deviceId: id, claimSecret: z.string().min(16).max(256) }).strict(),
+  deviceAction: z.object({ command: z.enum(['confirm', 'revoke']) }).strict(),
   agent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles).default('developer') }),
   legacyAgent: agentSettings.extend({ projectId: id, role: z.enum(agentRoles), legacyRecordId }),
   agentUpdate: agentSettings.extend({ version: positiveVersion }),
@@ -167,6 +175,8 @@ function auditOperation(path: string): AuditOperation {
       case 'agents': case 'teams': case 'team-runs': case 'channels': case 'topics': case 'backups': case 'audit': case 'memories': case 'mcp':
       case 'workflows': case 'workflow-runs': case 'ideas':
         return operation === 'team-runs' ? 'teams' : operation === 'workflow-runs' ? 'workflows' : operation;
+      case 'device': case 'devices': case 'device-pairing-codes':
+        return 'devices';
     }
   }
   return 'workbench';
@@ -266,6 +276,32 @@ export async function listen(workbench: Workbench, port: number, options: Listen
         send(response, 200, { result: workbench.mcpTool(toolToken, tool.name, tool.arguments) });
         return;
       }
+      if (path.startsWith('/api/v1/device/')) {
+        const remote = request.socket.remoteAddress;
+        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote ?? '')) {
+          throw new CoreError(403, '设备接口只能从本机回环地址访问');
+        }
+        if (method === 'POST' && path === '/api/v1/device/pair') {
+          send(response, 201, workbench.pairDevice(await body(request, Input.devicePair)));
+          return;
+        }
+        if (method === 'POST' && path === '/api/v1/device/claim') {
+          const { deviceId, claimSecret } = await body(request, Input.deviceClaim);
+          send(response, 200, workbench.claimDevice(deviceId, claimSecret));
+          return;
+        }
+        if (method === 'GET' && path === '/api/v1/device/state') {
+          const query = new URL(request.url ?? '/', origin).searchParams;
+          const project = query.get('project');
+          if ([...query.keys()].some((key) => key !== 'project') ||
+              (project !== null && !id.safeParse(project).success)) throw new CoreError(422, '设备状态筛选无效');
+          const authorization = request.headers.authorization;
+          const deviceToken = typeof authorization === 'string' && authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+          send(response, 200, workbench.deviceSnapshot(deviceToken, project));
+          return;
+        }
+        throw new CoreError(404, '接口不存在');
+      }
       const bearer = equals(request.headers.authorization?.replace(/^Bearer /, ''), token);
       if (method === 'POST' && !bearer && request.headers.origin !== origin) throw new CoreError(403, '请求来源不受信任', 'untrusted_origin');
       if (path === '/api/v1/login' && method === 'POST') {
@@ -331,6 +367,16 @@ export async function listen(workbench: Workbench, port: number, options: Listen
         const date = query.get('date');
         if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new CoreError(422, '简报日期格式应为 YYYY-MM-DD');
         send(response, 200, workbench.briefing(date ?? undefined));
+      } else if (method === 'POST' && path === '/api/v1/device-pairing-codes') {
+        const input = await body(request, Input.deviceCode);
+        send(response, 201, workbench.createDevicePairingCode(input.ttlSeconds));
+      } else if (method === 'GET' && path === '/api/v1/devices') {
+        send(response, 200, { devices: workbench.listDevices() });
+      } else if (method === 'POST' && /^\/api\/v1\/devices\/[0-9a-f-]+$/.test(path)) {
+        const deviceId = path.slice('/api/v1/devices/'.length);
+        if (!id.safeParse(deviceId).success) throw new CoreError(404, '设备不存在');
+        const action = await body(request, Input.deviceAction);
+        send(response, 200, workbench.deviceAction(deviceId, action.command));
       } else if (method === 'GET' && path === '/api/v1/audit') {
         const query = new URL(request.url ?? '/', origin).searchParams;
         const limit = Number(query.get('limit') ?? 25);

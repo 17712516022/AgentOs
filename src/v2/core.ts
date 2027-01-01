@@ -1294,6 +1294,164 @@ export class Workbench {
     };
   }
 
+  private deviceSecretHash(value: string) {
+    return createHash('sha256').update(value).digest('hex');
+  }
+
+  createDevicePairingCode(ttlSeconds = 300) {
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 900) {
+      throw new CoreError(422, '配对码有效期须为 60 到 900 秒');
+    }
+    const now = this.now();
+    const code = randomBytes(5).toString('hex').toUpperCase();
+    const expiresAt = now + ttlSeconds * 1_000;
+    this.storage.transaction(() => {
+      this.db.prepare('DELETE FROM m11_device_pairing_codes WHERE expires_at <= ? OR used_at IS NOT NULL').run(now);
+      this.db.prepare(`
+        INSERT INTO m11_device_pairing_codes (code_hash, created_at, expires_at, used_at) VALUES (?, ?, ?, NULL)
+      `).run(this.deviceSecretHash(code), now, expiresAt);
+    });
+    return { code, expiresAt };
+  }
+
+  listDevices() {
+    const now = this.now();
+    const rows = this.db.prepare(`
+      SELECT id, name, kind, firmware, capabilities_json, state, created_at AS createdAt,
+        confirmed_at AS confirmedAt, claimed_at AS claimedAt, last_seen_at AS lastSeenAt,
+        revoked_at AS revokedAt
+      FROM m11_devices ORDER BY created_at DESC, id DESC
+    `).all() as { id: string; name: string; kind: string; firmware: string; capabilities_json: string;
+      state: string; createdAt: number; confirmedAt: number | null; claimedAt: number | null;
+      lastSeenAt: number | null; revokedAt: number | null }[];
+    return rows.map(({ capabilities_json, ...device }) => ({
+      ...device, capabilities: JSON.parse(capabilities_json) as string[],
+      online: device.state === 'active' && device.lastSeenAt !== null && now - device.lastSeenAt <= 45_000,
+    }));
+  }
+
+  pairDevice(input: {
+    code: string; name: string; kind: 'stackchan' | 'remote' | 'simulator'; firmware: string; capabilities?: string[];
+  }) {
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    const firmware = input.firmware.trim();
+    if (!/^[A-F0-9]{10}$/.test(code)) throw new CoreError(409, '配对码无效或已过期');
+    if (!name || name.length > 80) throw new CoreError(422, '设备名称须为 1 到 80 字');
+    if (!firmware || firmware.length > 80) throw new CoreError(422, '固件版本须为 1 到 80 字');
+    const capabilities = (input.capabilities ?? []).map((item) => item.trim()).filter(Boolean);
+    if (capabilities.length > 16 || capabilities.some((item) => item.length > 40)) {
+      throw new CoreError(422, '设备能力声明无效');
+    }
+    const now = this.now();
+    const deviceId = randomUUID();
+    const claimSecret = randomBytes(32).toString('base64url');
+    this.storage.transaction(() => {
+      const row = this.db.prepare(
+        'SELECT code_hash, expires_at, used_at FROM m11_device_pairing_codes WHERE code_hash=?',
+      ).get(this.deviceSecretHash(code)) as { code_hash: string; expires_at: number; used_at: number | null } | undefined;
+      if (!row || row.used_at !== null || row.expires_at <= now) throw new CoreError(409, '配对码无效或已过期');
+      this.db.prepare('UPDATE m11_device_pairing_codes SET used_at=? WHERE code_hash=?').run(now, row.code_hash);
+      this.db.prepare(`
+        INSERT INTO m11_devices
+          (id, name, kind, firmware, capabilities_json, state, claim_hash, token_hash, created_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?)
+      `).run(deviceId, name, input.kind, firmware, JSON.stringify(capabilities), this.deviceSecretHash(claimSecret), now);
+    });
+    return { deviceId, claimSecret, state: 'pending' as const };
+  }
+
+  deviceAction(id: string, command: 'confirm' | 'revoke') {
+    const result = this.storage.transaction(() => {
+      const device = this.db.prepare('SELECT id, state FROM m11_devices WHERE id=?').get(id) as
+        { id: string; state: string } | undefined;
+      if (!device) throw new CoreError(404, '设备不存在');
+      const now = this.now();
+      if (command === 'confirm') {
+        if (device.state === 'pending') {
+          this.db.prepare("UPDATE m11_devices SET state='confirmed', confirmed_at=? WHERE id=?").run(now, id);
+          return 'confirmed';
+        }
+        if (device.state === 'confirmed' || device.state === 'active') return device.state;
+        throw new CoreError(409, '已撤销的设备不能再确认');
+      }
+      if (device.state !== 'revoked') {
+        this.db.prepare("UPDATE m11_devices SET state='revoked', token_hash=NULL, claim_hash=NULL, revoked_at=? WHERE id=?")
+          .run(now, id);
+      }
+      return 'revoked';
+    });
+    return { id, state: result };
+  }
+
+  claimDevice(deviceId: string, claimSecret: string) {
+    const now = this.now();
+    const claimHash = this.deviceSecretHash(claimSecret);
+    const result = this.storage.transaction(() => {
+      const device = this.db.prepare('SELECT id, state, claim_hash FROM m11_devices WHERE id=?').get(deviceId) as
+        { id: string; state: string; claim_hash: string | null } | undefined;
+      if (!device) throw new CoreError(404, '设备不存在');
+      if (device.state === 'pending') throw new CoreError(409, '设备尚未在工作台确认');
+      if (device.state === 'revoked') throw new CoreError(409, '设备已撤销');
+      if (device.state === 'active' || device.claim_hash === null) throw new CoreError(409, '设备凭证已领取');
+      if (device.claim_hash !== claimHash) throw new CoreError(403, '设备领取信息无效', 'device_auth_required');
+      const token = randomBytes(32).toString('base64url');
+      this.db.prepare(`
+        UPDATE m11_devices SET state='active', token_hash=?, claim_hash=NULL, claimed_at=?, last_seen_at=? WHERE id=?
+      `).run(this.deviceSecretHash(token), now, now, deviceId);
+      return token;
+    });
+    return { deviceId, token: result };
+  }
+
+  deviceSnapshot(token: string, projectId: string | null = null) {
+    const hash = typeof token === 'string' && token ? this.deviceSecretHash(token) : '';
+    const device = this.db.prepare(
+      "SELECT id, name, kind, firmware FROM m11_devices WHERE token_hash=? AND state='active'",
+    ).get(hash) as { id: string; name: string; kind: string; firmware: string } | undefined;
+    if (!device) throw new CoreError(401, '设备凭证无效', 'device_auth_required');
+    if (projectId !== null) {
+      const project = this.db.prepare("SELECT id FROM projects WHERE id=? AND status='active'").get(projectId);
+      if (!project) throw new CoreError(404, '项目不存在或已归档');
+    }
+    const now = this.now();
+    this.db.prepare('UPDATE m11_devices SET last_seen_at=? WHERE id=?').run(now, device.id);
+    const counts = this.db.prepare(`
+      SELECT t.project_id AS projectId,
+        SUM(CASE WHEN t.state IN ('running','starting') THEN 1 ELSE 0 END) AS running,
+        SUM(CASE WHEN t.state='queued' THEN 1 ELSE 0 END) AS queued,
+        SUM(CASE WHEN t.state='review_required' THEN 1 ELSE 0 END) AS reviewRequired,
+        SUM(CASE WHEN t.state='blocked' THEN 1 ELSE 0 END) AS blocked,
+        SUM(CASE WHEN t.state='waiting_approval' THEN 1 ELSE 0 END) AS waitingApproval
+      FROM tasks t JOIN projects p ON p.id=t.project_id
+      WHERE p.status='active'
+        AND NOT EXISTS (SELECT 1 FROM m3_reviews WHERE child_task_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id=t.id)
+      GROUP BY t.project_id
+    `).all() as { projectId: string; running: number; queued: number; reviewRequired: number;
+      blocked: number; waitingApproval: number }[];
+    const byProject = new Map(counts.map((row) => [row.projectId, row]));
+    const projects = (this.db.prepare("SELECT id, name FROM projects WHERE status='active' ORDER BY created_at, id").all() as
+      { id: string; name: string }[]).map((project) => {
+      const row = byProject.get(project.id);
+      return {
+        id: project.id, name: project.name,
+        running: Number(row?.running ?? 0), queued: Number(row?.queued ?? 0),
+        reviewRequired: Number(row?.reviewRequired ?? 0), blocked: Number(row?.blocked ?? 0),
+        waitingApproval: Number(row?.waitingApproval ?? 0),
+      };
+    });
+    const totals = projects.reduce((sum, project) => ({
+      running: sum.running + project.running, queued: sum.queued + project.queued,
+      reviewRequired: sum.reviewRequired + project.reviewRequired, blocked: sum.blocked + project.blocked,
+      waitingApproval: sum.waitingApproval + project.waitingApproval,
+    }), { running: 0, queued: 0, reviewRequired: 0, blocked: 0, waitingApproval: 0 });
+    return {
+      generatedAt: now, device, projects, totals, selectedProjectId: projectId,
+      heartbeatSeconds: 15, staleAfterSeconds: 45,
+    };
+  }
+
   private validatedWorkflowGraph(projectId: string, input: unknown) {
     let graph: WorkflowGraph;
     try { graph = parseWorkflowGraph(input); }

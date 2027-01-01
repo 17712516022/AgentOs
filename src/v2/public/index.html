@@ -34,6 +34,7 @@
         <button class="nav-item" id="work-nav" aria-current="page">我的工作</button>
         <button class="nav-item" id="office-nav">办公室</button>
         <button class="nav-item" id="idea-nav">创意</button>
+        <button class="nav-item" id="device-nav">设备</button>
         <button class="nav-item" id="team-nav">团队</button>
         <button class="nav-item" id="decision-nav">决策</button>
         <button class="nav-item" id="outcome-nav">成果</button>
@@ -135,6 +136,30 @@
             <p id="briefing-status" class="field-note" role="status"></p>
             <div id="briefing-body"></div>
           </section>
+        </div>
+      </section>
+      <section id="devices" hidden aria-label="设备">
+        <div class="device-layout">
+          <div>
+            <h2>设备网关</h2>
+            <p class="field-note">第一版支持配对码、设备确认、一次性凭证领取和状态快照；只接受本机回环地址。真实 StackChan / 遥控器固件、语音、动作和局域网远程接入尚未实现。</p>
+            <div class="device-pair-panel">
+              <h3>配对码</h3>
+              <p class="field-note">配对码 5 分钟有效且只能使用一次。设备提交配对码后，在右侧确认设备，再由设备领取凭证。</p>
+              <button type="button" id="device-code-create" class="primary">生成配对码</button>
+              <p id="device-code-status" role="status" class="field-note"></p>
+              <p id="device-code-value" class="device-code" aria-live="polite"></p>
+            </div>
+            <section class="device-help">
+              <h3>设备接口</h3>
+              <p class="field-note"><code>POST /api/v1/device/pair</code> · <code>POST /api/v1/device/claim</code> · <code>GET /api/v1/device/state</code>（Bearer 设备凭证）。设备凭证只在领取成功时返回一次。</p>
+            </section>
+          </div>
+          <div>
+            <h2>已配对设备</h2>
+            <p id="device-status" role="status" class="field-note"></p>
+            <div id="device-list"></div>
+          </div>
         </div>
       </section>
       <section id="decisions" hidden aria-label="决策">
