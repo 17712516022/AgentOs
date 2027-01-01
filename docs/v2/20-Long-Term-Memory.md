@@ -61,7 +61,7 @@ CREATE UNIQUE INDEX m7_memories_source_task ON m7_memories(source_task_id)
 - 未验收任务不写记忆；验收后用成果摘要生成 `task` 来源记忆，并在后续任务提示中复用；
 - 删除校验版本、记忆不存在返回 404、内容为空被拒绝、未认证请求被拒绝。
 
-全量测试 101 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 与前端脚本语法检查通过。记忆页未做浏览器端到端复跑。
+全量测试 102 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 与前端脚本语法检查通过。记忆页未做浏览器端到端复跑。
 
 ## 当前限制
 

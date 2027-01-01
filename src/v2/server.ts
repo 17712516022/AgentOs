@@ -305,6 +305,8 @@ export async function listen(workbench: Workbench, port: number, options: Listen
             !Number.isSafeInteger(offset) || offset < 0) throw new CoreError(422, '成果筛选或分页参数无效');
         send(response, 200, workbench.outcomes(project, state as 'review_required' | 'completed' | null,
           archived === null ? null : archived === 'true', offset));
+      } else if (method === 'GET' && path === '/api/v1/office') {
+        send(response, 200, workbench.office());
       } else if (method === 'GET' && path === '/api/v1/audit') {
         const query = new URL(request.url ?? '/', origin).searchParams;
         const limit = Number(query.get('limit') ?? 25);

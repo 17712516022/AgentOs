@@ -1081,6 +1081,52 @@ export class Workbench {
     return { items, nextOffset: rows.length > pageSize ? offset + pageSize : null };
   }
 
+  office() {
+    const agents = this.db.prepare(`
+      SELECT a.id, a.project_id AS projectId, p.name AS projectName, a.role, a.enabled, a.version,
+        r.name, r.runtime_id AS runtimeId
+      FROM m5_agents a JOIN m5_agent_revisions r ON r.agent_id=a.id AND r.version=a.version
+      JOIN projects p ON p.id=a.project_id
+      ORDER BY p.name COLLATE NOCASE, a.created_at, a.id
+    `).all() as { id: string; projectId: string; projectName: string; role: string; enabled: number;
+      version: number; name: string; runtimeId: string }[];
+    const tasks = this.db.prepare(`
+      SELECT t.id, t.project_id AS projectId, p.name AS projectName, t.title, t.state, t.version,
+        t.created_at AS createdAt, r.id AS runId, r.state AS runState, r.attempt_no AS attemptNo,
+        d.error, d.stop_requested AS stopRequested, a.id AS agentId, a.role AS agentRole,
+        ar.name AS agentName, ar.version AS agentVersion,
+        EXISTS (SELECT 1 FROM m8_outcome_archives WHERE task_id=t.id) AS archived
+      FROM tasks t JOIN projects p ON p.id=t.project_id
+      LEFT JOIN task_runs r ON r.id=(
+        SELECT id FROM task_runs WHERE task_id=t.id ORDER BY attempt_no DESC, rowid DESC LIMIT 1
+      )
+      LEFT JOIN m2_runs d ON d.run_id=r.id
+      LEFT JOIN m5_session_agents sa ON sa.session_id=t.session_id
+      LEFT JOIN m5_agents a ON a.id=sa.agent_id
+      LEFT JOIN m5_agent_revisions ar ON ar.agent_id=sa.agent_id AND ar.version=sa.version
+      WHERE NOT EXISTS (SELECT 1 FROM m3_reviews WHERE child_task_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM m3_plan_jobs WHERE child_task_id=t.id)
+      ORDER BY t.created_at DESC, t.id DESC LIMIT 300
+    `).all() as { id: string; projectId: string; projectName: string; title: string; state: string;
+      version: number; createdAt: number; runId: string | null; runState: string | null; attemptNo: number | null;
+      error: string | null; stopRequested: number | null; agentId: string | null; agentRole: string | null;
+      agentName: string | null; agentVersion: number | null; archived: number }[];
+    const recentEvents = this.db.prepare(`
+      SELECT e.seq, e.type, e.task_id AS taskId, t.title AS taskTitle, e.occurred_at AS occurredAt
+      FROM events e LEFT JOIN tasks t ON t.id=e.task_id
+      WHERE e.type LIKE 'run.%' OR e.type LIKE 'task.%' OR e.type LIKE 'approval.%'
+        OR e.type LIKE 'team.%' OR e.type LIKE 'workflow.%'
+      ORDER BY e.seq DESC LIMIT 8
+    `).all() as { seq: number; type: string; taskId: string | null; taskTitle: string | null; occurredAt: number }[];
+    return {
+      generatedAt: this.now(),
+      agents: agents.map((agent) => ({ ...agent, enabled: Boolean(agent.enabled) })),
+      tasks: tasks.map((task) => ({ ...task, stopRequested: Boolean(task.stopRequested), archived: Boolean(task.archived) })),
+      decisions: this.decisions(null, null, 0).items,
+      recentEvents,
+    };
+  }
+
   private validatedWorkflowGraph(projectId: string, input: unknown) {
     let graph: WorkflowGraph;
     try { graph = parseWorkflowGraph(input); }

@@ -32,6 +32,7 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Agent OS</div>
       <nav aria-label="工作台">
         <button class="nav-item" id="work-nav" aria-current="page">我的工作</button>
+        <button class="nav-item" id="office-nav">办公室</button>
         <button class="nav-item" id="team-nav">团队</button>
         <button class="nav-item" id="decision-nav">决策</button>
         <button class="nav-item" id="outcome-nav">成果</button>
@@ -68,6 +69,44 @@
           <section class="detail" id="detail" aria-label="任务详情" tabindex="-1"></section>
         </div>
       </div>
+      <section id="office" hidden aria-label="数字办公室">
+        <div class="office-head">
+          <div>
+            <h2>数字工作室</h2>
+            <p class="field-note">真实项目 Agent、当前 Run 和待验收成果。没有数据时不会生成虚假员工或进度。</p>
+          </div>
+          <div class="office-controls">
+            <label class="checkbox"><input type="checkbox" id="office-static">静态模式</label>
+            <span class="field-note" id="office-sync" role="status"></span>
+          </div>
+        </div>
+        <div class="office-map" id="office-map">
+          <section class="office-zone office-stations" aria-labelledby="office-stations-title">
+            <h3 id="office-stations-title">工位区</h3>
+            <p class="field-note">每个 Agent 只有一个固定工位；同时有多个任务时显示真实计数。</p>
+            <div id="office-agents" class="office-seats"></div>
+          </section>
+          <section class="office-zone" aria-labelledby="office-review-title">
+            <h3 id="office-review-title">交付台</h3>
+            <p class="field-note">等待验收的成果。</p>
+            <div id="office-deliverables"></div>
+          </section>
+          <section class="office-zone" aria-labelledby="office-decisions-title">
+            <h3 id="office-decisions-title">决策区</h3>
+            <p class="field-note">需要人工确认的方案和写入审批。</p>
+            <div id="office-decisions"></div>
+          </section>
+          <section class="office-zone office-recent-zone" aria-labelledby="office-recent-title">
+            <h3 id="office-recent-title">最近交付</h3>
+            <p class="field-note">最近验收的成果。</p>
+            <div id="office-recent"></div>
+          </section>
+        </div>
+        <section class="office-activity" aria-labelledby="office-activity-title">
+          <h3 id="office-activity-title">最近事件</h3>
+          <div id="office-activity" class="office-activity-list"></div>
+        </section>
+      </section>
       <section id="decisions" hidden aria-label="决策">
         <div class="work-grid" id="decision-board">
           <section aria-label="待处理决策">

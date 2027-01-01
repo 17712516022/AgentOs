@@ -50,7 +50,7 @@ Claude Code 与 Codex 运行时通过一个按 Run 授权的只读 MCP 工具桥
 
 - `test/mcp-tools.test.ts`：通过真实 stdio MCP 客户端连接 MCP 服务器，验证工具列表和只读标注、记忆搜索按项目隔离、任务列表按项目隔离、无效凭证 401 及审计记录、Run 结束后旧凭证被撤销。
 - `test/mcp-runtime.test.ts`：使用伪 Claude CLI 验证临时 `--mcp-config`、`--allowedTools` 和配置清理；使用伪 Codex CLI 验证 MCP 配置参数、环境变量传递、允许的 `agent_os` 工具调用和拒绝其他 MCP 调用。
-- 全量测试 101 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 通过。
+- 全量测试 102 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build` 通过。
 - 本机没有安装真实 Claude Code / Codex CLI，因此真实 CLI 是否接受这些参数、正确加载 MCP 服务器并执行工具调用尚未验证。
 
 ## 当前限制

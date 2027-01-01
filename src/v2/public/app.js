@@ -3,7 +3,7 @@ const byId = (id) => document.getElementById(id);
 const state = { overview: null, id: null, detail: null, view: 'work', submission: null, connected: false, schedules: null,
   memories: [], memoryRequest: 0, outcomes: undefined, outcomeOffset: 0, outcomePrevious: [], outcomeRequest: 0,
   workflows: [], workflowId: null, workflow: null, workflowVersions: [], workflowRuns: [], workflowRequest: 0, workflowEdit: null,
-  offlineSnapshot: null, lastSyncedAt: 0 };
+  offlineSnapshot: null, lastSyncedAt: 0, office: null, officeRequest: 0, officeStatic: false };
 const labels = { queued: '排队中', running: '运行中', starting: '启动中', review_required: '待验收', completed: '已验收',
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
@@ -100,6 +100,7 @@ function show(view) {
   state.view = view;
   const views = [
     ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
+    ['office', 'office-nav', '办公室', '观察真实 Agent、当前 Run、待验收成果和最近事件。'],
     ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
     ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
     ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
@@ -122,7 +123,7 @@ function show(view) {
   const detail = byId('detail');
   const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
-  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows'].includes(view)) void refresh();
+  if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office'].includes(view)) void refresh();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -704,6 +705,132 @@ function openWorkflowEditor(workflow) {
   byId('workflow-dialog').showModal();
   if (workflow) byId('workflow-nodes').querySelector('[data-field="key"]')?.focus();
   else form.elements.name.focus();
+}
+const officeActiveStates = new Set(['queued', 'starting', 'running', 'waiting_approval']);
+const officeDecisionLabels = { approval: '写入审批', plan: '方案确认', review: '成果验收' };
+function officeStatus(tasks, enabled = true) {
+  if (!enabled) return ['已停用', 'off'];
+  if (tasks.some((task) => task.state === 'waiting_approval')) return ['等待审批', 'waiting'];
+  if (tasks.some((task) => task.state === 'running' || task.state === 'starting')) return ['工作中', 'working'];
+  if (tasks.length) return ['排队中', 'queued'];
+  return ['待命', 'idle'];
+}
+function renderOfficeSeat(agent, tasks) {
+  const publicSeat = !agent;
+  const name = publicSeat ? '公共调度台' : agent.name;
+  const role = publicSeat ? '未绑定 Agent 的任务' : (roleLabels[agent.role] ?? agent.role);
+  const [status, state] = officeStatus(tasks, publicSeat ? true : Boolean(agent.enabled));
+  const seat = el('article', undefined, 'office-seat is-' + state);
+  if (publicSeat) seat.dataset.officePublic = 'true';
+  else seat.dataset.agentId = agent.id;
+  const head = el('div', undefined, 'office-seat-head');
+  const avatar = el('span', Array.from(name)[0] ?? 'A', 'office-avatar');
+  avatar.setAttribute('aria-hidden', 'true');
+  const identity = el('div');
+  identity.append(el('strong', name),
+    el('span', [role, publicSeat ? null : agent.projectName, publicSeat ? null : agent.runtimeId].filter(Boolean).join(' · '), 'field-note'));
+  head.append(avatar, identity);
+  seat.append(head);
+  const line = el('div', undefined, 'office-seat-status');
+  line.append(el('span', undefined, 'office-status-dot'),
+    el('span', status + (tasks.length > 1 ? ' · ' + tasks.length + ' 个任务' : '')));
+  seat.append(line);
+  if (tasks.length) {
+    const links = el('div', undefined, 'office-task-links');
+    for (const task of tasks.slice(0, 4)) {
+      links.append(button(task.title + ' · ' + (labels[task.state] ?? task.state), () => selectTask(task.id), 'quiet'));
+    }
+    if (tasks.length > 4) links.append(el('span', '另有 ' + (tasks.length - 4) + ' 个任务', 'field-note'));
+    seat.append(links);
+  }
+  return seat;
+}
+function updateOfficeMotion() {
+  const office = byId('office');
+  if (!office) return;
+  office.classList.toggle('office-static', Boolean(state.officeStatic));
+  office.classList.toggle('office-paused', document.hidden);
+}
+async function refreshOffice() {
+  if (state.view !== 'office') return;
+  const request = (state.officeRequest ?? 0) + 1;
+  state.officeRequest = request;
+  try {
+    const value = await api('/office');
+    if (state.view !== 'office' || state.officeRequest !== request) return;
+    state.office = value;
+    renderOffice();
+    byId('office-sync').textContent = '最后同步 ' + new Date(value.generatedAt).toLocaleTimeString();
+  } catch {
+    if (state.view === 'office' && state.officeRequest === request) {
+      byId('office-sync').textContent = '暂时无法同步办公室。';
+    }
+  }
+}
+function renderOffice() {
+  const office = state.office;
+  if (!office) return;
+  updateOfficeMotion();
+  const active = office.tasks.filter((task) => officeActiveStates.has(task.state));
+  const agentIds = new Set(office.agents.map((agent) => agent.id));
+  const agentRoot = byId('office-agents');
+  agentRoot.replaceChildren();
+  for (const agent of office.agents) {
+    agentRoot.append(renderOfficeSeat(agent, active.filter((task) => task.agentId === agent.id)));
+  }
+  const publicTasks = active.filter((task) => !task.agentId || !agentIds.has(task.agentId));
+  if (publicTasks.length) agentRoot.append(renderOfficeSeat(null, publicTasks));
+  if (!agentRoot.childNodes.length) {
+    const empty = el('div');
+    empty.append(el('p', '暂无真实 Agent 或活跃任务。到设置中创建 Agent 后，工位区会出现固定成员。', 'empty'),
+      button('打开设置', () => show('settings'), 'quiet'));
+    agentRoot.append(empty);
+  }
+
+  const deliverablesRoot = byId('office-deliverables');
+  deliverablesRoot.replaceChildren();
+  const deliverables = office.tasks.filter((task) => task.state === 'review_required').slice(0, 8);
+  if (!deliverables.length) deliverablesRoot.append(el('p', '暂无待验收成果。', 'empty'));
+  for (const task of deliverables) {
+    const row = button(undefined, () => selectTask(task.id), 'row');
+    row.append(el('strong', task.title), badge(task.state),
+      el('span', [task.projectName, task.agentName ?? '未绑定 Agent'].join(' · '), 'row-meta'));
+    deliverablesRoot.append(row);
+  }
+
+  const decisionsRoot = byId('office-decisions');
+  decisionsRoot.replaceChildren();
+  const decisions = (office.decisions ?? []).slice(0, 8);
+  if (!decisions.length) decisionsRoot.append(el('p', '暂无待处理决策。', 'empty'));
+  for (const item of decisions) {
+    const row = button(undefined, () => selectTask(item.task_id, 'decisions'), 'row');
+    row.append(el('strong', item.title), el('span', officeDecisionLabels[item.kind] ?? item.kind, 'field-note'),
+      el('span', item.project_name, 'row-meta'));
+    decisionsRoot.append(row);
+  }
+
+  const recentRoot = byId('office-recent');
+  recentRoot.replaceChildren();
+  const recent = office.tasks.filter((task) => task.state === 'completed' && !task.archived).slice(0, 6);
+  if (!recent.length) recentRoot.append(el('p', '暂无已验收交付。', 'empty'));
+  for (const task of recent) {
+    const row = button(undefined, () => selectTask(task.id), 'row');
+    row.append(el('strong', task.title), badge(task.state),
+      el('span', [task.projectName, task.agentName ?? '未绑定 Agent'].join(' · '), 'row-meta'));
+    recentRoot.append(row);
+  }
+
+  const activityRoot = byId('office-activity');
+  activityRoot.replaceChildren();
+  const events = office.recentEvents ?? [];
+  if (!events.length) activityRoot.append(el('p', '暂无最近事件。', 'empty'));
+  for (const event of [...events].reverse()) {
+    const line = el('div', undefined, 'office-event');
+    line.append(el('span', new Date(event.occurredAt).toLocaleTimeString(), 'field-note'),
+      el('strong', eventLabels[event.type] ?? event.type));
+    if (event.taskId) line.append(button(event.taskTitle ?? event.taskId, () => selectTask(event.taskId), 'quiet'));
+    activityRoot.append(line);
+  }
 }
 function renderProjects() {
   const root = byId('project-list');
@@ -1977,6 +2104,7 @@ async function fetchOverview() {
     }
     if (state.view === 'memories') await loadMemories();
     if (state.view === 'workflows') await refreshWorkflows();
+    if (state.view === 'office') await refreshOffice();
     if (taskId) {
       try {
         const latest = await api('/tasks/' + taskId);
@@ -2323,11 +2451,17 @@ byId('team-run-form').addEventListener('submit', async (event) => {
   }
 });
 byId('work-nav').addEventListener('click', () => show('work'));
+byId('office-nav').addEventListener('click', () => show('office'));
 byId('decision-nav').addEventListener('click', () => show('decisions'));
 byId('outcome-nav').addEventListener('click', () => show('outcomes'));
 byId('workflow-nav').addEventListener('click', () => show('workflows'));
 byId('outcome-project').addEventListener('change', resetOutcomePage);
 byId('outcome-state').addEventListener('change', resetOutcomePage);
+byId('office-static').addEventListener('change', (event) => {
+  state.officeStatic = event.currentTarget.checked;
+  try { localStorage.setItem('agentos.office.static', state.officeStatic ? '1' : '0'); } catch { /* Storage may be unavailable. */ }
+  updateOfficeMotion();
+});
 byId('workflow-create').addEventListener('click', () => openWorkflowEditor(null));
 byId('workflow-add-node').addEventListener('click', () => addWorkflowNodeEditor({
   key: 'node' + (byId('workflow-nodes').querySelectorAll('[data-workflow-node]').length + 1), type: 'agent',
@@ -2708,6 +2842,9 @@ byId('pwa-install').addEventListener('click', async () => {
   renderPwaPanel();
 });
 renderPwaPanel();
+try { state.officeStatic = localStorage.getItem('agentos.office.static') === '1'; } catch { /* Default to animated. */ }
+byId('office-static').checked = state.officeStatic;
+updateOfficeMotion();
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -2729,6 +2866,7 @@ setInterval(() => {
   void refresh();
 }, 1600);
 document.addEventListener('visibilitychange', () => {
+  if (typeof updateOfficeMotion === 'function') updateOfficeMotion();
   if (!document.hidden) {
     lastReconcile = Date.now();
     void refresh(true);

@@ -44,7 +44,7 @@ Agent OS 工作台现在是可安装的 PWA：可从桌面 Chrome / Edge 或移�
 ## 验证
 
 - `test/pwa-assets.test.ts`：验证 manifest 无需登录即可读取、192/512/maskable 图标存在且是 PNG、`sw.js` 含缓存和 API 例外逻辑、离线页可读、CSP 包含图片/manifest/worker 指令、应用入口声明 manifest 和安装入口，以及未认证的 `/api/v1/overview` 仍返回 401。
-- 全量测试 101 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js`、`node --check sw.js` 通过。
+- 全量测试 102 项通过（Windows 11，Node.js 24.22.3，Git for Windows 2.55）；`pnpm build`、`node --check app.js`、`node --check sw.js` 通过。
 - 隔离无头 Chrome（`--headless=new`）冒烟通过：
   - Service Worker 激活，scope 为当前源，缓存 10 个应用外壳条目；
   - `Page.getAppManifest` 无错误，`Page.getInstallabilityErrors` 返回空数组；
