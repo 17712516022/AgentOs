@@ -462,3 +462,130 @@ button.focus-metric:not(:disabled):hover { transform: translateY(-2px); border-c
   .detail { padding: 19px; border-radius: 16px; }
   .detail.is-empty { min-height: 240px; }
 }
+
+/* 2027-01-02 第二轮：导航分组、上手清单、任务阶段与「下一步」行动卡。 */
+:root {
+  --tone-done: #0e7a5a; --tone-done-bg: #e5f6ee;
+  --tone-muted: #63756d; --tone-muted-bg: #eef2ef;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tone-done: #68e0b6; --tone-done-bg: #123d31;
+    --tone-muted: #99b0a7; --tone-muted-bg: #18241f;
+  }
+}
+
+/* 侧栏：按「今天 / 协作 / 资产 / 系统」分组，待办数量直接标在入口上。 */
+.sidebar nav { gap: 14px; }
+.nav-group { display: grid; gap: 3px; }
+.nav-group-title {
+  margin: 0; padding: 0 11px 3px; color: rgb(156 198 183 / .7);
+  font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
+}
+.nav-badge {
+  margin-inline-start: auto; min-width: 20px; height: 20px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 999px;
+  background: #f5b942; color: #2b1c00; font-size: 11.5px; font-weight: 720; font-variant-numeric: tabular-nums;
+}
+#decision-badge { background: #b79cff; color: #1d1038; }
+
+.page-head-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+.page-head-actions button { flex: none; white-space: nowrap; }
+
+/* 上手清单：每一步都有状态，当前步骤最醒目。 */
+.setup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.setup-progress { color: var(--accent); font-size: 12px; font-weight: 720; letter-spacing: .04em; white-space: nowrap; }
+.setup-steps { list-style: none; margin: 16px 0 18px; padding: 0; display: grid; gap: 8px; }
+.setup-step {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start;
+  padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+}
+.setup-step.is-current { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+.setup-step.is-done { background: var(--canvas); }
+.setup-step-mark {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--rail); color: var(--muted); font-size: 12px; font-weight: 720;
+}
+.setup-step.is-current .setup-step-mark { background: linear-gradient(135deg, var(--primary-start), var(--primary-end)); color: var(--primary-ink); }
+.setup-step.is-done .setup-step-mark { background: var(--accent-bg); color: var(--accent); }
+.setup-step-body { display: grid; gap: 2px; min-width: 0; }
+.setup-step-body p { margin: 0; font-size: 13px; }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+/* 概念指南 */
+#guide-dialog { width: min(660px, calc(100vw - 28px)); max-height: 88vh; overflow: auto; }
+.guide-body { display: grid; gap: 12px; margin-top: 14px; }
+.guide-body h3 { margin-top: 4px; }
+.guide-flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; counter-reset: guide; }
+.guide-flow li {
+  counter-increment: guide; display: grid; gap: 4px; align-content: start;
+  padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas);
+}
+.guide-flow li::before {
+  content: counter(guide); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--primary-start), var(--primary-end)); color: var(--primary-ink); font-size: 12px; font-weight: 720;
+}
+.guide-flow span { color: var(--muted); font-size: 13px; }
+.guide-terms { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 14px; margin: 0; font-size: 13px; }
+.guide-terms dt { font-weight: 680; }
+.guide-terms dd { margin: 0; color: var(--muted); }
+
+/* 任务阶段：一眼看出任务卡在哪一步。 */
+.stage-stepper { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; padding: 0; }
+.stage-step {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px;
+  background: var(--rail); color: var(--muted); font-size: 12px; font-weight: 650;
+}
+.stage-step::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .55; }
+.stage-step.is-done { background: var(--accent-bg); color: var(--accent); }
+.stage-step.is-current {
+  background: linear-gradient(135deg, var(--primary-start), var(--primary-end)); color: var(--primary-ink);
+  box-shadow: 0 4px 12px var(--primary-shadow);
+}
+.stage-step.is-current::before { opacity: 1; animation: stage-pulse 1.8s ease-in-out infinite; }
+.stage-step.is-problem { background: var(--danger-bg); color: var(--danger); box-shadow: inset 0 0 0 1px rgb(189 59 45 / .28); }
+@keyframes stage-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.6); opacity: .5; } }
+
+/* 下一步行动卡：详情页里最响的一块。 */
+.detail .next-step {
+  display: grid; gap: 6px; margin-top: 16px; padding: 16px 18px; border-radius: 14px;
+  border: 1px solid var(--line); border-inline-start: 4px solid var(--tone-muted); background: var(--tone-muted-bg);
+}
+.next-step-eyebrow { color: var(--muted); font-size: 11px; font-weight: 760; letter-spacing: .14em; text-transform: uppercase; }
+.next-step h3 { font-size: 17px; letter-spacing: -.015em; }
+.next-step p { margin: 0; color: var(--muted); font-size: 13px; }
+.next-step .actions { margin: 6px 0 0; }
+.next-step.tone-review { border-inline-start-color: var(--tone-review); background: var(--tone-review-bg); }
+.next-step.tone-decision { border-inline-start-color: var(--tone-decision); background: var(--tone-decision-bg); }
+.next-step.tone-blocked { border-inline-start-color: var(--tone-blocked); background: var(--tone-blocked-bg); }
+.next-step.tone-active { border-inline-start-color: var(--tone-active); background: var(--tone-active-bg); }
+.next-step.tone-done { border-inline-start-color: var(--tone-done); background: var(--tone-done-bg); }
+.secondary-actions { margin: 10px 0 0; }
+
+/* 队列：左侧色条说明紧急程度，原因单独成行。 */
+.queue .queue-section:not(.activity) .row.tone-review { border-inline-start: 4px solid var(--tone-review); }
+.queue .queue-section:not(.activity) .row.tone-decision { border-inline-start: 4px solid var(--tone-decision); }
+.queue .queue-section:not(.activity) .row.tone-blocked { border-inline-start: 4px solid var(--tone-blocked); }
+.queue .queue-section:not(.activity) .row.tone-active { border-inline-start: 4px solid var(--tone-active); }
+.queue .queue-section:not(.activity) .row.tone-done { border-inline-start: 4px solid var(--tone-done); }
+.row-hint { grid-column: 1 / -1; font-size: 12.5px; font-weight: 620; color: var(--muted); }
+.row.tone-review .row-hint { color: var(--tone-review); }
+.row.tone-decision .row-hint { color: var(--tone-decision); }
+.row.tone-blocked .row-hint { color: var(--tone-blocked); }
+.row.tone-active .row-hint { color: var(--tone-active); }
+.queue .queue-section.is-urgent .section-head .count { background: var(--tone-review-bg); color: var(--tone-review); }
+
+/* 计数卡按状态着色，运行中的徽章保持呼吸感。 */
+.focus-metric.tone-review { background: linear-gradient(180deg, var(--tone-review-bg), var(--panel) 72%); }
+.focus-metric.tone-decision { background: linear-gradient(180deg, var(--tone-decision-bg), var(--panel) 72%); }
+.focus-metric.tone-blocked { background: linear-gradient(180deg, var(--tone-blocked-bg), var(--panel) 72%); }
+.focus-metric.tone-active { background: linear-gradient(180deg, var(--tone-active-bg), var(--panel) 72%); }
+.state.running::before, .state.starting::before { animation: stage-pulse 1.6s ease-in-out infinite; }
+
+@media (max-width: 750px) {
+  .sidebar nav { gap: 4px; }
+  .nav-group { display: contents; }
+  .nav-group-title { display: none; }
+  .guide-flow { grid-template-columns: minmax(0, 1fr); }
+  .detail .next-step { padding: 14px 15px; }
+}

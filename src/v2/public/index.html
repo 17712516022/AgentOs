@@ -31,40 +31,57 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Agent OS</div>
       <nav aria-label="工作台">
-        <button class="nav-item" id="work-nav" aria-current="page">我的工作</button>
-        <button class="nav-item" id="office-nav">办公室</button>
-        <button class="nav-item" id="idea-nav">创意</button>
-        <button class="nav-item" id="device-nav">设备</button>
-        <button class="nav-item" id="team-nav">团队</button>
-        <button class="nav-item" id="decision-nav">决策</button>
-        <button class="nav-item" id="outcome-nav">成果</button>
-        <button class="nav-item" id="workflow-nav">工作流</button>
-        <button class="nav-item" id="project-nav">项目</button>
-        <button class="nav-item" id="session-nav">会话</button>
-        <button class="nav-item" id="schedule-nav">定时任务</button>
-        <button class="nav-item" id="memory-nav">记忆</button>
-        <button class="nav-item" id="settings-nav">设置</button>
+        <div class="nav-group">
+          <p class="nav-group-title">今天</p>
+          <button class="nav-item" id="work-nav" aria-current="page">我的工作<span class="nav-badge" id="work-badge" hidden></span></button>
+          <button class="nav-item" id="decision-nav">决策<span class="nav-badge" id="decision-badge" hidden></span></button>
+          <button class="nav-item" id="outcome-nav">成果<span class="nav-badge" id="outcome-badge" hidden></span></button>
+        </div>
+        <div class="nav-group">
+          <p class="nav-group-title">协作</p>
+          <button class="nav-item" id="office-nav">办公室</button>
+          <button class="nav-item" id="team-nav">团队</button>
+          <button class="nav-item" id="workflow-nav">工作流</button>
+          <button class="nav-item" id="idea-nav">创意</button>
+        </div>
+        <div class="nav-group">
+          <p class="nav-group-title">资产</p>
+          <button class="nav-item" id="project-nav">项目</button>
+          <button class="nav-item" id="session-nav">会话</button>
+          <button class="nav-item" id="memory-nav">记忆</button>
+          <button class="nav-item" id="schedule-nav">定时任务</button>
+        </div>
+        <div class="nav-group">
+          <p class="nav-group-title">系统</p>
+          <button class="nav-item" id="device-nav">设备</button>
+          <button class="nav-item" id="settings-nav">设置</button>
+        </div>
       </nav>
       <div class="connection"><span class="signal" aria-hidden="true"></span><span id="connection">本机已连接</span><small id="runtime-version"></small></div>
     </aside>
     <main class="main" id="main" tabindex="-1">
       <header class="page-head">
         <div class="page-head-copy"><span class="eyebrow">Agent OS · 2.0</span><h1 id="page-title">我的工作</h1><p id="page-caption">先处理最值得处理的事：待决策、异常和待验收成果都在这里。</p></div>
-        <button class="primary" id="new-task" type="button">新建任务</button>
+        <div class="page-head-actions">
+          <button class="quiet" id="guide-open" type="button">怎么用</button>
+          <button class="primary" id="new-task" type="button">新建任务</button>
+        </div>
       </header>
       <p class="notice" id="restore-inspection" hidden>当前为恢复副本检查模式。核对记录并停止原实例后，可用 --activate-restored 启动以接管。</p>
       <p class="notice" id="notice" role="status" hidden></p>
       <p class="notice" id="offline-banner" role="status" hidden></p>
       <div id="work">
         <section class="setup-panel" id="first-run" aria-labelledby="first-run-title" hidden>
-          <h2 id="first-run-title">开始使用工作台</h2>
+          <div class="setup-head">
+            <h2 id="first-run-title">开始使用工作台</h2>
+            <span class="setup-progress" id="first-run-progress"></span>
+          </div>
           <p id="first-run-instructions"></p>
-          <dl class="definition">
-            <dt>项目目录</dt><dd id="first-run-roots"></dd>
-            <dt>可用项目</dt><dd id="first-run-project"></dd>
-            <dt>本机执行器</dt><dd id="first-run-runtime"></dd>
-          </dl>
-          <button class="primary" id="first-run-action" type="button"></button>
+          <ol class="setup-steps" id="first-run-steps"></ol>
+          <div class="setup-actions">
+            <button class="primary" id="first-run-action" type="button"></button>
+            <button class="quiet" id="first-run-dismiss" type="button">不再提示</button>
+          </div>
         </section>
         <section class="focus-board" id="work-focus" aria-label="重点事项" hidden></section>
         <div class="work-grid" id="work-board">
@@ -521,6 +538,34 @@
       <p id="workflow-error" role="alert"></p>
       <footer><button type="button" class="quiet" data-close="workflow-dialog">取消</button><button type="submit" class="primary">保存版本</button></footer>
     </form>
+  </dialog>
+  <dialog id="guide-dialog" aria-labelledby="guide-title">
+    <header><h2 id="guide-title">怎么用 Agent OS</h2><button type="button" class="quiet close" data-close="guide-dialog">关闭</button></header>
+    <div class="guide-body">
+      <ol class="guide-flow">
+        <li><strong>提交任务</strong><span>写下要做什么、允许改哪些文件，交给执行器。</span></li>
+        <li><strong>Agent 执行</strong><span>在隔离副本里改动，只返回结构化提案和证据。</span></li>
+        <li><strong>你验收</strong><span>核对差异与检查记录，接受成果或退回返工。</span></li>
+      </ol>
+      <h3>名词速查</h3>
+      <dl class="guide-terms">
+        <dt>项目</dt><dd>一个已注册的本地 Git 仓库，Agent 只能在这里工作。</dd>
+        <dt>任务</dt><dd>一次要完成的工作；一个任务可以有多次执行记录。</dd>
+        <dt>执行器</dt><dd>真正干活的 CLI：Claude Code、Codex 或 DeepSeek。</dd>
+        <dt>Agent</dt><dd>带角色、指引和 Skills 的执行器配置，如产品、开发、审查。</dd>
+        <dt>会话</dt><dd>任务的上下文与隔离副本；续接同一会话可延续原生记忆。</dd>
+        <dt>写入审批</dt><dd>执行器改文件前先给你看提案，你批准后才写入隔离副本。</dd>
+        <dt>验收</dt><dd>执行成功不等于交付；你确认差异和证据后才算成果。</dd>
+        <dt>成果</dt><dd>已验收的任务，可回看差异、下载补丁或归档。</dd>
+        <dt>团队</dt><dd>产品、开发、审查 Agent 组成的自动交付链。</dd>
+        <dt>工作流</dt><dd>把多个任务节点和人工审批串成可复用的流程。</dd>
+        <dt>记忆</dt><dd>项目约定和已验收成果摘要，会作为后续任务的背景。</dd>
+        <dt>定时任务</dt><dd>按时间自动提交任务，并记录每次触发或跳过的原因。</dd>
+      </dl>
+      <h3>从哪里开始</h3>
+      <p class="field-note">日常只需要看「我的工作」：顶部的行动卡告诉你下一步做什么，四张计数卡说明各有多少事在等你。方案、审批和验收都集中在「决策」，交付结果在「成果」。</p>
+    </div>
+    <footer><button type="button" class="primary" data-close="guide-dialog">知道了</button></footer>
   </dialog>
 </body>
 </html>

@@ -11,6 +11,11 @@ const labels = { queued: '排队中', running: '运行中', starting: '启动中
   cancelled: '已停止', failed: '执行失败', interrupted: '已中断', blocked: '需要介入', succeeded: '执行成功',
   draft: '待确认方案', waiting_approval: '待写入审批' };
 const checks = { passed: '通过', failed: '失败', unverified: '未验证' };
+const toneOf = (state) => state === 'review_required' ? 'review'
+  : state === 'waiting_approval' || state === 'draft' ? 'decision'
+  : state === 'failed' || state === 'blocked' ? 'blocked'
+  : state === 'running' || state === 'queued' || state === 'starting' ? 'active'
+  : state === 'completed' || state === 'succeeded' ? 'done' : 'muted';
 const roleLabels = { developer: '开发', product: '产品 · 只读', reviewer: '审查 · 只读' };
 const stageLabels = { planning: '产品拟方案', plan_confirm: '待确认方案', developing: '开发执行', reviewing: '审查中',
   acceptance: '待验收', blocked: '需要介入', completed: '已完成', cancelled: '已停止' };
@@ -178,20 +183,22 @@ function renderQueue() {
     ['等待前置任务', (task) => Boolean(task.dependency_blocked), '暂无等待前置任务的任务。'],
     ['历史', (task) => ['completed', 'cancelled'].includes(task.state), '验收或停止的任务会出现在这里。'],
   ];
-  for (const [title, matches, empty] of groups) {
-    const section = el('section', undefined, 'queue-section');
+  for (const [index, [title, matches, empty]] of groups.entries()) {
+    const section = el('section', undefined, 'queue-section' + (index === 0 ? ' is-urgent' : ''));
     const matching = tasks.filter(matches);
     const header = el('div', undefined, 'section-head');
     header.append(el('h2', title), el('span', matching.length, 'count'));
     section.append(header);
     if (!matching.length) section.append(el('p', empty, 'empty'));
     for (const task of matching) {
-      const row = button(undefined, () => selectTask(task.id), 'row');
+      const row = button(undefined, () => selectTask(task.id), 'row tone-' + toneOf(task.state));
       row.dataset.taskId = task.id;
       if (state.id === task.id) row.setAttribute('aria-current', 'true');
       const stopping = task.run_state === 'running' && Boolean(task.stop_requested);
       row.append(el('strong', task.title), taskBadge(task, stopping),
-        el('span', [task.project_name, actionHint(task)].filter(Boolean).join(' · '), 'row-meta'));
+        el('span', task.project_name ?? '', 'row-meta'));
+      const hint = actionHint(task);
+      if (hint) row.append(el('span', hint, 'row-hint'));
       section.append(row);
     }
     root.append(section);
@@ -1122,6 +1129,19 @@ function workFocusGroups() {
     active: tasks.filter((task) => task.state === 'running' || task.state === 'queued'),
   };
 }
+function setNavBadge(id, count) {
+  const badge = byId(id);
+  if (!badge) return;
+  badge.textContent = count > 99 ? '99+' : String(count);
+  badge.hidden = !count;
+}
+function renderNavBadges() {
+  if (!state.overview) return;
+  const { review, decisions, attention } = workFocusGroups();
+  setNavBadge('work-badge', review.length + decisions.length + attention.length);
+  setNavBadge('decision-badge', decisions.length);
+  setNavBadge('outcome-badge', review.length);
+}
 function autoSelectWorkTask() {
   if (state.view !== 'work' || state.id || !state.connected || !state.overview || state.overview.inspection) return;
   if (window.matchMedia('(max-width: 750px)').matches) return;
@@ -1330,29 +1350,62 @@ function runtimeOptions() {
 function taskProjects() {
   return state.overview.projects.filter((project) => project.workspace_authorized);
 }
-function firstRunStep() {
-  if (!state.overview.roots.length) return ['查看目录授权', '在启动命令中用 --allow 指定项目所在目录，然后重启工作台。', 'roots'];
-  if (!taskProjects().length) return ['注册 Git 仓库', '选一个位于已授权目录内且至少有一个提交的本地 Git 仓库。', 'project'];
-  if (!state.overview.runtime.available) return ['查看执行器', '在终端安装或登录 Claude Code 或 Codex，重启工作台后查看探测结果。', 'runtime'];
-  return ['新建第一项任务', '从一个明确的小任务开始，提交后可回到这里查看差异和验收证据。', 'task'];
+const onboardingDismissKey = 'agentos.onboarding.dismissed';
+function onboardingDismissed() {
+  try { return localStorage.getItem(onboardingDismissKey) === '1'; } catch { return false; }
+}
+const onboardingActionLabels = { roots: '查看目录授权', project: '注册 Git 仓库', runtime: '查看执行器',
+  task: '新建第一项任务', accept: '去验收成果' };
+function onboardingSteps() {
+  const { roots, runtime, tasks } = state.overview;
+  const projects = taskProjects();
+  const available = runtimeOptions().filter((item) => item.available);
+  return [
+    { key: 'roots', title: '授权项目目录', done: roots.length > 0,
+      detail: roots.length ? '已授权 ' + roots.length + ' 个目录'
+        : '启动时用 --allow 指定项目所在目录，然后重启工作台。' },
+    { key: 'project', title: '注册 Git 仓库', done: projects.length > 0,
+      detail: projects.length ? projects.map((project) => project.name).join('、')
+        : '选一个位于已授权目录内、至少有一次提交的本地 Git 仓库。' },
+    { key: 'runtime', title: '准备执行器', done: available.length > 0,
+      detail: available.length ? available.map((item) => item.label).join('、')
+        : '安装并登录 Claude Code 或 Codex，或配置 DeepSeek 后重启工作台。' },
+    { key: 'task', title: '提交第一项任务', done: tasks.length > 0,
+      detail: tasks.length ? '已提交 ' + tasks.length + ' 项任务'
+        : '写下一个小目标，选择允许改动的文件，剩下交给 Agent。' },
+    { key: 'accept', title: '验收第一项成果', done: tasks.some((task) => task.state === 'completed'),
+      detail: '执行完成后核对差异与检查记录，接受成果或退回返工。' },
+  ];
+}
+function onboardingStep() {
+  return onboardingSteps().find((step) => !step.done);
 }
 function renderFirstRun() {
-  const { inspection, tasks, roots, runtime } = state.overview;
+  const { inspection, tasks } = state.overview;
   const projects = taskProjects();
   const hasTasks = Boolean(tasks.length || state.id);
-  const ready = projects.length > 0 && runtime.available;
+  const ready = projects.length > 0 && state.overview.runtime.available;
   byId('new-task').disabled = inspection || !ready;
-  byId('first-run').hidden = inspection || (hasTasks && ready);
   byId('work-board').hidden = !inspection && !hasTasks;
-  if (byId('first-run').hidden) return;
-  const [label, instructions] = firstRunStep();
-  byId('first-run-title').textContent = hasTasks ? '恢复任务提交' : '开始使用工作台';
-  byId('first-run-instructions').textContent = instructions;
-  byId('first-run-roots').textContent = roots.length ? '已授权 ' + roots.length + ' 个目录' : '待授权';
-  byId('first-run-project').textContent = projects.length ? projects.map((project) => project.name).join('、') : '待注册';
-  byId('first-run-runtime').textContent = runtimeOptions().filter((item) => item.available)
-    .map((item) => item.label).join('、') || '待设置';
-  byId('first-run-action').textContent = label;
+  const steps = onboardingSteps();
+  const done = steps.filter((step) => step.done).length;
+  const panel = byId('first-run');
+  panel.hidden = inspection || done === steps.length || onboardingDismissed();
+  if (panel.hidden) return;
+  const current = steps.find((step) => !step.done);
+  byId('first-run-title').textContent = done ? '继续完成上手步骤' : '开始使用工作台';
+  byId('first-run-instructions').textContent = '跟着下面五步走一遍，就能把第一个需求交给 Agent 并验收成果。';
+  byId('first-run-progress').textContent = '已完成 ' + done + ' / ' + steps.length;
+  byId('first-run-steps').replaceChildren(...steps.map((step, index) => {
+    const item = el('li', undefined, 'setup-step' + (step.done ? ' is-done' : step === current ? ' is-current' : ''));
+    const mark = el('span', step.done ? '✓' : String(index + 1), 'setup-step-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    const body = el('div', undefined, 'setup-step-body');
+    body.append(el('strong', step.title), el('p', step.detail, 'field-note'));
+    item.append(mark, body);
+    return item;
+  }));
+  byId('first-run-action').textContent = onboardingActionLabels[current?.key] ?? '新建任务';
 }
 function agentVersion(agent) {
   return agent.name + ' · v' + agent.version;
@@ -2115,6 +2168,57 @@ function roleDispatch(label, role, projectId, path, fields, previous, legacyRevi
     '旧审查 Bot ' + legacyReviewer.botId + ' 尚无可用的项目审查 Agent。', 'field-note'));
   return group;
 }
+const stageOrder = [['plan', '方案'], ['run', '执行'], ['approval', '审批'], ['review', '验收'], ['done', '完成']];
+function taskStage(task) {
+  if (task.state === 'draft') return 'plan';
+  if (task.state === 'waiting_approval') return 'approval';
+  if (task.state === 'review_required') return 'review';
+  if (task.state === 'completed') return 'done';
+  return 'run';
+}
+function renderStageStepper(detail) {
+  const { task, parent, dependencyBlocked } = detail;
+  if (parent) return null;
+  const index = stageOrder.findIndex(([key]) => key === taskStage(task));
+  const problem = ['failed', 'blocked', 'cancelled'].includes(task.state) && !dependencyBlocked;
+  const finished = task.state === 'completed';
+  const list = el('ol', undefined, 'stage-stepper');
+  list.setAttribute('aria-label', '任务阶段');
+  for (const [position, [key, label]] of stageOrder.entries()) {
+    const state = finished || position < index ? 'is-done'
+      : position === index ? (problem ? 'is-problem' : 'is-current') : 'is-pending';
+    const item = el('li', undefined, 'stage-step ' + state);
+    item.append(el('span', label));
+    if (position === index && !finished) item.setAttribute('aria-current', 'step');
+    list.append(item);
+  }
+  return list;
+}
+function nextStep(detail, { writable, canAccept, stopping }) {
+  const { task, dependencyBlocked, run, plans, agent, parent } = detail;
+  if (!writable) return { tone: 'muted', title: '恢复副本检查模式',
+    body: '当前只读。核对记录并停止原实例后，用 --activate-restored 启动即可接管。' };
+  if (dependencyBlocked) return { tone: 'blocked', title: '等待前置任务',
+    body: '前置任务全部验收后自动入队；也可以取消这个等待中的任务。' };
+  if (canAccept) return { tone: 'review', title: '核对证据并验收',
+    body: '查看实际差异和核对记录，无误就接受成果；有问题就退回返工。' };
+  if (task.state === 'waiting_approval') return { tone: 'decision', title: '审批这次写入',
+    body: '核对将写入隔离副本的文件内容，再决定批准或拒绝。' };
+  if (task.state === 'draft') return { tone: 'decision', title: plans.length ? '确认方案后开始执行' : '先给出方案',
+    body: plans.length ? '确认这一版 Spec 和 Tickets 后才会启动执行。' : '填写澄清、Spec 和 Tickets，或让产品角色先拟一版。' };
+  if (task.state === 'review_required') return { tone: 'review', title: '等待团队审查结束',
+    body: '进入待验收阶段后才可验收。' };
+  if (task.state === 'failed' || task.state === 'blocked') return { tone: 'blocked', title: '需要你介入',
+    body: run?.error ?? '查看执行记录后决定是否返工。' };
+  if (task.state === 'cancelled') return { tone: 'muted', title: '任务已停止', body: '需要时可以重新提交返工。' };
+  if (task.state === 'running' || task.state === 'starting') return { tone: 'active',
+    title: stopping ? '正在停止执行' : 'Agent 正在执行', body: '完成后这里会出现差异、核对记录和验收操作。' };
+  if (task.state === 'queued') return { tone: 'active', title: '排队等待执行',
+    body: agent?.enabled === false ? '等待重新启用 Agent。' : '等待可用执行位或同一会话释放。' };
+  if (task.state === 'completed') return { tone: 'done', title: '成果已验收',
+    body: '可以在成果中心回看、下载补丁或归档。' };
+  return { tone: 'muted', title: '暂无需要处理的事项', body: parent ? '这是只读子任务。' : '' };
+}
 function renderDetail() {
   const root = byId('detail');
   const selectedAgents = new Map([...root.querySelectorAll('select[data-dispatch]')]
@@ -2143,12 +2247,52 @@ function renderDetail() {
     el('span', project.name, 'field-note'));
   if (state.detail.archivedAt) title.append(el('span', '已归档', 'field-note'));
   if (agent) title.append(el('span', [agentVersion(agent), roleLabels[agent.role]].filter(Boolean).join(' · '), 'field-note'));
-  root.append(title, el('p', run?.attempt_no > 1 ? run.instruction : task.description));
+  root.append(title);
+  const stepper = renderStageStepper(state.detail);
+  if (stepper) root.append(stepper);
+  root.append(el('p', run?.attempt_no > 1 ? run.instruction : task.description));
   if (team) root.append(el('p', ['团队：' + team.teamName, '阶段：' + (stageLabels[team.stage] ?? team.stage),
     roleLabels[team.role] ?? team.role, team.round ? '第 ' + team.round + ' 轮' : null,
     '审查 ' + team.reviewRounds + '/' + team.maxReviewRounds].filter(Boolean).join(' · '), 'field-note'));
-  if (task.state === 'queued' && agent?.enabled === false) root.append(el('p', '等待重新启用 Agent。', 'field-note'));
   if (run?.error) root.append(el('p', run.error, 'notice'));
+  const primary = el('div', undefined, 'actions');
+  const secondary = el('div', undefined, 'actions secondary-actions');
+  if (writable && canAccept) {
+    primary.append(button('接受成果', (event) => runAction('accept', {}, event.currentTarget), 'primary'),
+      button('退回并继续', openRework));
+  } else if (writable && capabilities?.cancel) {
+    primary.append(button('取消等待', (event) => runAction('stop', {}, event.currentTarget)));
+  } else if (writable && ['blocked', 'failed', 'cancelled'].includes(task.state) && capabilities?.rework !== false) {
+    primary.append(button('检查后重试', openRework));
+  } else if (writable && ['running', 'queued'].includes(task.state)) {
+    const stop = button(stopping ? '正在停止…' : '停止执行', (event) => runAction('stop', {}, event.currentTarget));
+    stop.disabled = stopping;
+    primary.append(stop);
+  }
+  if (writable && approval?.state === 'pending') {
+    for (const [label, decision, style] of [['批准这次写入', 'approve', 'primary'], ['拒绝写入', 'reject', 'quiet']]) {
+      primary.append(button(label, (event) => mutate('/approvals/' + approval.id,
+        { digest: approval.digest, decision }, event.currentTarget), style));
+    }
+  }
+  const latestPlan = plans[0];
+  if (writable && !parent && task.state === 'draft') {
+    if (latestPlan && !latestPlan.confirmed_at) {
+      primary.append(button('确认这版并执行', (event) => mutate('/tasks/' + task.id + '/plan',
+        { command: 'confirm', version: task.version, revision: latestPlan.revision }, event.currentTarget), 'primary'));
+    } else if (!latestPlan) primary.append(button('填写方案', openPlan, 'primary'));
+  }
+  if (writable && capabilities?.archive) secondary.append(button('归档成果', (event) => runAction('archive', {}, event.currentTarget), 'quiet'));
+  if (writable && capabilities?.unarchive) secondary.append(button('取消归档', (event) => runAction('unarchive', {}, event.currentTarget), 'quiet'));
+  if (parent) {
+    secondary.append(button(parent.mode === 'plan' ? '查看所属任务' : '查看开发任务', () => selectTask(parent.task_id), 'quiet'));
+  }
+  const step = nextStep(state.detail, { writable, canAccept, stopping });
+  const card = el('section', undefined, 'next-step tone-' + step.tone);
+  card.append(el('span', '下一步', 'next-step-eyebrow'), el('h3', step.title), el('p', step.body, 'field-note'));
+  if (primary.childNodes.length) card.append(primary);
+  root.append(card);
+  if (secondary.childNodes.length) root.append(secondary);
   if (dependencies?.length) {
     const section = el('section');
     section.append(el('h3', '前置任务'));
@@ -2161,33 +2305,12 @@ function renderDetail() {
     }
     root.append(section);
   }
-  if (writable && canAccept) root.append(el('p', '核对差异和检查记录后，可接受成果或退回。', 'field-note'));
-  if (writable && task.state === 'review_required' && !canAccept) root.append(el('p', '团队审查尚未结束，进入待验收阶段后才可验收。', 'field-note'));
-  const actions = el('div', undefined, 'actions');
-  if (writable && canAccept) {
-    actions.append(button('接受成果', (event) => runAction('accept', {}, event.currentTarget), 'primary'),
-      button('退回并继续', openRework));
-  } else if (writable && capabilities?.cancel) {
-    actions.append(button('取消等待', (event) => runAction('stop', {}, event.currentTarget)));
-  } else if (writable && ['blocked', 'failed', 'cancelled'].includes(task.state) && capabilities?.rework !== false) {
-    actions.append(button('检查后重试', openRework));
-  } else if (writable && ['running', 'queued'].includes(task.state)) {
-    const stop = button(stopping ? '正在停止…' : '停止执行', (event) => runAction('stop', {}, event.currentTarget));
-    stop.disabled = stopping;
-    actions.append(stop);
-  }
-  if (writable && capabilities?.archive) actions.append(button('归档成果', (event) => runAction('archive', {}, event.currentTarget), 'quiet'));
-  if (writable && capabilities?.unarchive) actions.append(button('取消归档', (event) => runAction('unarchive', {}, event.currentTarget), 'quiet'));
-  if (actions.childNodes.length) root.append(actions);
-  if (parent) {
-    root.append(button(parent.mode === 'plan' ? '查看所属任务' : '查看开发任务', () => selectTask(parent.task_id), 'quiet'));
-  }
   if (task.state === 'draft' || plans.length || (!parent && ['review_required','blocked','failed','cancelled'].includes(task.state))) {
     const plan = el('section');
     plan.append(el('h3', '方案与工单'));
     if (!plans.length && task.state === 'draft') plan.append(el('p', '填写澄清、Spec 和 Tickets，确认该版本后开始执行。', 'field-note'));
-    if (writable && !parent && ['draft','review_required','blocked','failed','cancelled'].includes(task.state)) {
-      plan.append(button(plans.length ? '提交方案修订' : '填写方案', openPlan, 'quiet'));
+    if (writable && !parent && ['review_required','blocked','failed','cancelled'].includes(task.state)) {
+      plan.append(button('提交方案修订', openPlan, 'quiet'));
     }
     if (writable && task.state === 'draft' && !planJobs.some((job) => ['queued','running'].includes(job.state))) {
       const path = '/tasks/' + task.id + '/plan';
@@ -2211,10 +2334,6 @@ function renderDetail() {
       const tools = el('div', undefined, 'actions');
       tools.append(button('下载 Spec', () => downloadText('spec-v' + entry.revision + '.md', entry.spec)),
         button('下载 Tickets', () => downloadText('tickets-v' + entry.revision + '.md', entry.tickets)));
-      if (writable && task.state === 'draft' && entry === plans[0] && !entry.confirmed_at) {
-        tools.append(button('确认这版并执行', (event) => mutate('/tasks/' + task.id + '/plan',
-          { command: 'confirm', version: task.version, revision: entry.revision }, event.currentTarget), 'primary'));
-      }
       revision.append(tools);
       plan.append(revision);
     }
@@ -2230,12 +2349,6 @@ function renderDetail() {
         file.append(el('summary', edit.path), el('pre', edit.content));
         panel.append(file);
       }
-      const tools = el('div', undefined, 'actions');
-      for (const [label, decision, style] of [['批准这次写入','approve','primary'],['拒绝写入','reject','quiet']]) {
-        if (writable) tools.append(button(label, (event) => mutate('/approvals/' + approval.id,
-          { digest: approval.digest, decision }, event.currentTarget), style));
-      }
-      panel.append(tools);
     } else panel.append(el('p', '批准已记录，正在核对文件和应用提案。', 'field-note'));
     root.append(panel);
   }
@@ -2339,6 +2452,7 @@ function renderOverview(previous) {
     '执行器不可用';
   renderQueue();
   renderWorkFocus();
+  renderNavBadges();
   autoSelectWorkTask();
   const projectsChanged = JSON.stringify(overview.projects) !== JSON.stringify(previous?.projects);
   const runtimesChanged = JSON.stringify(overview.runtimes ?? overview.runtime) !== JSON.stringify(previous?.runtimes ?? previous?.runtime);
@@ -3140,16 +3254,29 @@ function openTaskForm(session, idea = null) {
 }
 byId('new-task').addEventListener('click', () => openTaskForm());
 byId('first-run-action').addEventListener('click', () => {
-  const [, , step] = firstRunStep();
+  const step = onboardingStep()?.key;
   if (step === 'task') openTaskForm();
   else if (step === 'runtime') {
     show('settings');
     byId('main').focus();
+  } else if (step === 'accept') {
+    const pending = workFocusGroups().review[0];
+    if (pending) void selectTask(pending.id);
+    else {
+      show('outcomes');
+      byId('main').focus();
+    }
   } else {
     show('projects');
     (step === 'project' ? byId('project-form').elements.path : byId('main')).focus();
   }
 });
+byId('first-run-dismiss').addEventListener('click', () => {
+  try { localStorage.setItem(onboardingDismissKey, '1'); } catch { /* Storage may be unavailable. */ }
+  renderFirstRun();
+  byId('main').focus();
+});
+byId('guide-open').addEventListener('click', () => byId('guide-dialog').showModal());
 byId('login-form').addEventListener('submit', (event) => {
   event.preventDefault();
   void login(event.currentTarget.elements.token.value.trim());
