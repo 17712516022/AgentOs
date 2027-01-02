@@ -48,6 +48,31 @@ function button(text, onClick, style) {
   action.addEventListener('click', onClick);
   return action;
 }
+function decorateNav() {
+  const icons = {
+    'work-nav': '<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>',
+    'office-nav': '<path d="M4 21V8l8-4 8 4v13"/><path d="M9 21v-6h6v6"/><path d="M4 21h16"/>',
+    'idea-nav': '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M8.5 14.5A6 6 0 1 1 15.5 14.5c-.7.6-1.5 1.6-1.5 3.5h-4c0-1.9-.8-2.9-1.5-3.5Z"/>',
+    'device-nav': '<rect x="6" y="2.5" width="12" height="19" rx="2.2"/><path d="M10 18.5h4"/><path d="M9 6h6"/>',
+    'team-nav': '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5.5a3 3 0 0 1 0 5.8"/><path d="M17 14.5a5 5 0 0 1 4 5.5"/>',
+    'decision-nav': '<path d="M5 21V4"/><path d="M5 5h12l-2.5 4 2.5 4H5"/>',
+    'outcome-nav': '<path d="M12 3l2.5 5.2 5.5.8-4 3.9.9 5.6L12 16l-4.9 2.5.9-5.6-4-3.9 5.5-.8z"/>',
+    'workflow-nav': '<rect x="3" y="3" width="6" height="6" rx="1.6"/><rect x="15" y="15" width="6" height="6" rx="1.6"/><path d="M6 9v3a3 3 0 0 0 3 3h6"/><path d="M9 3h5a4 4 0 0 1 4 4v8"/>',
+    'project-nav': '<path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    'session-nav': '<path d="M4 5h16v11H8l-4 3z"/><path d="M8 9h8"/><path d="M8 12h5"/>',
+    'schedule-nav': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'memory-nav': '<path d="M6 4h12v17l-6-4-6 4z"/><path d="M9 8h6"/>',
+    'settings-nav': '<path d="M4 7h10"/><circle cx="17" cy="7" r="2.5"/><path d="M10 17h10"/><circle cx="7" cy="17" r="2.5"/>',
+  };
+  for (const [id, path] of Object.entries(icons)) {
+    const item = byId(id);
+    if (!item) continue;
+    const span = el('span', undefined, 'nav-icon');
+    span.setAttribute('aria-hidden', 'true');
+    span.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>';
+    item.prepend(span);
+  }
+}
 async function api(path, data, key) {
   const options = { headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(data === undefined ? 15_000 : 120_000) };
@@ -103,19 +128,19 @@ function taskBadge(task, stopping) {
 function show(view) {
   state.view = view;
   const views = [
-    ['work', 'work-nav', '我的工作', '查看哪些任务需要你处理，以及它们的交付证据。'],
-    ['office', 'office-nav', '办公室', '观察真实 Agent、当前 Run、待验收成果和最近事件。'],
-    ['ideas', 'idea-nav', '创意与简报', '保存灵感草稿并手动转为任务，同时从真实任务与交付记录生成每日简报。'],
-    ['devices', 'device-nav', '设备', '管理设备配对、确认、凭证和在线状态。'],
-    ['teams', 'team-nav', '团队', '以项目团队运行任务，自动完成方案、开发、审查和返工。'],
-    ['decisions', 'decision-nav', '决策', '核对方案、写入请求和交付成果。'],
-    ['outcomes', 'outcome-nav', '成果', '集中查看待验收与已验收成果，下载补丁并归档。'],
-    ['workflows', 'workflow-nav', '工作流', '用版本化 DAG 编排并行 Agent 任务和人工审批节点。'],
-    ['projects', 'project-nav', '项目', '管理工作台可以使用的本地 Git 仓库。'],
-    ['sessions', 'session-nav', '会话', '查看各项目的执行上下文，并从已有会话继续。'],
-    ['settings', 'settings-nav', '设置', '管理项目 Agent、飞书话题与数据备份，查看本机执行器。'],
-    ['schedules', 'schedule-nav', '定时任务', '安排本机任务，查看每次触发和跳过原因。'],
-    ['memories', 'memory-nav', '记忆', '保存项目长期上下文，让后续任务复用已验收成果。'],
+    ['work', 'work-nav', '我的工作', '先处理最值得处理的事：待决策、异常和待验收成果都在这里。'],
+    ['office', 'office-nav', '办公室', '看看团队现在在忙什么，交付与决策一眼可见。'],
+    ['ideas', 'idea-nav', '创意与简报', '随手记下灵感，需要时一键转为任务；每天用真实进展回顾。'],
+    ['devices', 'device-nav', '设备', '连接规则、设备凭证和在线状态都从这里管理。'],
+    ['teams', 'team-nav', '团队', '让产品、开发、审查组成团队，自动跑完整条交付链。'],
+    ['decisions', 'decision-nav', '决策', '所有等你拍板的事项，集中在一处处理。'],
+    ['outcomes', 'outcome-nav', '成果', '验收之后的成果，在这里回看、归档和下载补丁。'],
+    ['workflows', 'workflow-nav', '工作流', '把 Agent 节点和人工审批串成可复用的流程。'],
+    ['projects', 'project-nav', '项目', '管理 Agent 可以访问的本地 Git 仓库。'],
+    ['sessions', 'session-nav', '会话', '查看每个会话的上下文和历史，并从已有会话继续。'],
+    ['settings', 'settings-nav', '设置', '管理执行器、项目 Agent、渠道、备份与安装。'],
+    ['schedules', 'schedule-nav', '定时任务', '让任务自己按时发生，并看清每次触发或跳过的原因。'],
+    ['memories', 'memory-nav', '记忆', '把项目约定留给下一次任务，少解释一遍。'],
   ];
   for (const [key, nav, title, caption] of views) {
     byId(key).hidden = view !== key;
@@ -130,6 +155,7 @@ function show(view) {
   const board = byId(view === 'decisions' ? 'decision-board' : view === 'outcomes' ? 'outcome-board' : 'work-board');
   if (detail.parentElement !== board) board.append(detail);
   if (['schedules', 'settings', 'decisions', 'outcomes', 'teams', 'memories', 'workflows', 'office', 'ideas', 'devices'].includes(view)) void refresh();
+  if (view === 'work') autoSelectWorkTask();
 }
 function actionHint(task) {
   if (task.dependency_blocked) return '等待前置任务完成';
@@ -1086,6 +1112,72 @@ async function createDeviceCode(trigger) {
     trigger.disabled = Boolean(state.overview?.inspection);
   }
 }
+function workFocusGroups() {
+  const tasks = (state.overview?.tasks ?? []).filter((task) => !task.child_task);
+  return {
+    tasks,
+    review: tasks.filter((task) => task.state === 'review_required'),
+    decisions: tasks.filter((task) => task.state === 'waiting_approval' || task.state === 'draft'),
+    attention: tasks.filter((task) => task.state === 'failed' || (task.state === 'blocked' && !task.dependency_blocked)),
+    active: tasks.filter((task) => task.state === 'running' || task.state === 'queued'),
+  };
+}
+function autoSelectWorkTask() {
+  if (state.view !== 'work' || state.id || !state.connected || !state.overview || state.overview.inspection) return;
+  if (window.matchMedia('(max-width: 750px)').matches) return;
+  const focus = workFocusGroups();
+  const top = focus.decisions[0] ?? focus.attention[0] ?? focus.review[0] ?? focus.active[0] ?? focus.tasks[0];
+  if (top) void selectTask(top.id);
+}
+function renderWorkFocus() {
+  const root = byId('work-focus');
+  const overview = state.overview;
+  if (!root) return;
+  root.replaceChildren();
+  if (!overview || !overview.projects.length) {
+    root.hidden = true;
+    return;
+  }
+  const { tasks, review, decisions, attention, active } = workFocusGroups();
+  let hero;
+  if (decisions.length) {
+    hero = { title: '有 ' + decisions.length + ' 项决定在等你', copy: '先处理待确认方案或写入审批，后面的任务才能继续推进。', cta: '去决策', action: () => show('decisions') };
+  } else if (attention.length) {
+    hero = { title: '有 ' + attention.length + ' 项任务需要介入', copy: '失败或被阻塞的任务需要你检查，再决定是否返工。', cta: '查看任务', action: () => selectTask(attention[0].id) };
+  } else if (review.length) {
+    hero = { title: '有 ' + review.length + ' 项成果等你验收', copy: '核对差异与检查证据，确认后接受成果；不满意可以退回返工。', cta: '开始验收', action: () => selectTask(review[0].id) };
+  } else if (active.length) {
+    hero = { title: '工作正在推进中', copy: 'Agent 正在处理任务，到办公室里看看谁在忙什么。', cta: '打开办公室', action: () => show('office') };
+  } else if (tasks.some((task) => task.state === 'completed')) {
+    hero = { title: '现在的任务都处理好了', copy: '去成果中心回看交付，或者开始下一件值得做的事。', cta: '查看成果', action: () => show('outcomes') };
+  } else {
+    hero = { title: '项目已就绪，开始第一项任务', copy: '写下一个小目标，选择要改的文件，剩下的交给 Agent。', cta: '新建任务', action: () => openTaskForm() };
+  }
+  root.hidden = false;
+  const panel = el('div', undefined, 'focus-hero');
+  const copy = el('div', undefined, 'focus-hero-copy');
+  copy.append(el('span', '下一步重点', 'focus-eyebrow'), el('h2', hero.title), el('p', hero.copy));
+  panel.append(copy, button(hero.cta, hero.action, 'primary'));
+  root.append(panel);
+  const metrics = el('div', undefined, 'focus-metrics');
+  const metricDefs = [
+    { label: '待验收', count: review.length, note: '检查并接受成果', tone: 'review', action: review.length ? () => selectTask(review[0].id) : null },
+    { label: '待决策', count: decisions.length, note: '方案 / 审批', tone: 'decision', action: decisions.length ? () => show('decisions') : null },
+    { label: '需介入', count: attention.length, note: '失败 / 阻塞', tone: 'blocked', action: attention.length ? () => selectTask(attention[0].id) : null },
+    { label: '进行中', count: active.length, note: '运行 / 排队', tone: 'active', action: active.length ? () => show('office') : null },
+  ];
+  for (const def of metricDefs) {
+    const item = el('button', undefined, 'focus-metric tone-' + def.tone + (def.count ? '' : ' is-zero'));
+    item.type = 'button';
+    if (def.action) item.addEventListener('click', def.action);
+    else item.disabled = true;
+    const top = el('span', undefined, 'metric-top');
+    top.append(el('span', undefined, 'metric-dot'), el('span', def.label, 'metric-label'));
+    item.append(top, el('strong', def.count, 'metric-value'), el('span', def.note, 'metric-note'));
+    metrics.append(item);
+  }
+  root.append(metrics);
+}
 function renderProjects() {
   const root = byId('project-list');
   root.replaceChildren();
@@ -2029,9 +2121,16 @@ function renderDetail() {
     .map((picker) => [picker.dataset.dispatch, picker.value]));
   root.replaceChildren();
   if (!state.detail) {
-    root.append(el('h2', '任务详情'), el('p', '选择一项任务，查看执行记录和验收证据。', 'field-note'));
+    root.classList.add('is-empty');
+    const empty = el('div', undefined, 'detail-empty');
+    const mark = el('span', '✦', 'detail-empty-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    empty.append(mark, el('h2', '今天先处理最重要的事'),
+      el('p', '从左侧选中一项任务，或点击上面的重点提示。这里会显示差异、检查证据和验收操作。'));
+    root.append(empty);
     return;
   }
+  root.classList.remove('is-empty');
   const { task, capabilities, agent, project, session, runs, acceptance, paths, plans, approval, approvals, reviews, parent, planJobs,
     legacyReviewer, team, dependencies, dependencyBlocked } = state.detail;
   const canAccept = capabilities ? Boolean(capabilities.accept) : task.state === 'review_required';
@@ -2239,6 +2338,8 @@ function renderOverview(previous) {
     .filter((runtime) => runtime.available).map((runtime) => runtime.label + ' · ' + runtime.version).join(' / ') ||
     '执行器不可用';
   renderQueue();
+  renderWorkFocus();
+  autoSelectWorkTask();
   const projectsChanged = JSON.stringify(overview.projects) !== JSON.stringify(previous?.projects);
   const runtimesChanged = JSON.stringify(overview.runtimes ?? overview.runtime) !== JSON.stringify(previous?.runtimes ?? previous?.runtime);
   const agentsChanged = JSON.stringify(overview.agents) !== JSON.stringify(previous?.agents);
@@ -3197,6 +3298,7 @@ if ('serviceWorker' in navigator) {
   });
 }
 window.addEventListener('online', () => { void refresh(true); });
+decorateNav();
 renderDetail();
 const access = new URLSearchParams(location.hash.slice(1)).get('access');
 if (access) history.replaceState(null, '', location.pathname);

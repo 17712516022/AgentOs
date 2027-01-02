@@ -49,7 +49,7 @@
     </aside>
     <main class="main" id="main" tabindex="-1">
       <header class="page-head">
-        <div><h1 id="page-title">我的工作</h1><p id="page-caption">查看哪些任务需要你处理，以及它们的交付证据。</p></div>
+        <div class="page-head-copy"><span class="eyebrow">Agent OS · 2.0</span><h1 id="page-title">我的工作</h1><p id="page-caption">先处理最值得处理的事：待决策、异常和待验收成果都在这里。</p></div>
         <button class="primary" id="new-task" type="button">新建任务</button>
       </header>
       <p class="notice" id="restore-inspection" hidden>当前为恢复副本检查模式。核对记录并停止原实例后，可用 --activate-restored 启动以接管。</p>
@@ -66,6 +66,7 @@
           </dl>
           <button class="primary" id="first-run-action" type="button"></button>
         </section>
+        <section class="focus-board" id="work-focus" aria-label="重点事项" hidden></section>
         <div class="work-grid" id="work-board">
           <section class="queue" id="queue" aria-label="任务列表"></section>
           <section class="detail" id="detail" aria-label="任务详情" tabindex="-1"></section>

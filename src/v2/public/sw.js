@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump this when the cached shell assets change so offline clients update.
-const CACHE = 'agentos-shell-2027-01-01-v1';
+const CACHE = 'agentos-shell-2027-01-02-v2';
 const SHELL = [
   '/',
   '/app.js',
